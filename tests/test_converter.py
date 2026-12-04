@@ -52,10 +52,48 @@ def test_scanned_without_ocr_is_empty(scanned_pdf):
     assert convert_file(scanned_pdf, ocr="off").strip() == ""
 
 
-@pytest.mark.skipif(not ocr_mod.available(), reason="Tesseract não instalado")
-def test_scanned_with_ocr(scanned_pdf):
-    md = convert_file(scanned_pdf, ocr="on", lang="eng")
-    assert "Secao principal" in md.replace("ç", "c").replace("ã", "a") or "principal" in md
+needs_ocr = pytest.mark.skipif(not ocr_mod.available(), reason="Tesseract não instalado")
+
+
+@needs_ocr
+def test_ocr_structure(scanned_pdf):
+    md = convert_file(scanned_pdf, ocr="on")
+    assert "# Título 1" in md
+    assert "## Seção principal" in md
+    assert "hifenização no fim." in md
+
+
+@needs_ocr
+def test_ocr_lists(scanned_pdf):
+    md = convert_file(scanned_pdf, ocr="on")
+    assert "- primeiro item\n- segundo item" in md
+    assert "1. passo um\n2. passo dois" in md
+
+
+@needs_ocr
+def test_ocr_table(scanned_pdf):
+    md = convert_file(scanned_pdf, ocr="on")
+    assert "| Nome | Valor | Status |" in md
+    assert "| B | 20 | falha |" in md
+
+
+@needs_ocr
+def test_ocr_header_footer_removed(scanned_pdf):
+    md = convert_file(scanned_pdf, ocr="on")
+    assert "Relatório Anual" not in md
+    assert "Página" not in md
+
+
+def test_ocr_on_without_tesseract_errors(scanned_pdf, monkeypatch):
+    monkeypatch.setattr(ocr_mod, "available", lambda: False)
+    with pytest.raises(RuntimeError, match="Tesseract"):
+        convert_file(scanned_pdf, ocr="on")
+
+
+def test_ocr_auto_without_tesseract_warns(scanned_pdf, monkeypatch):
+    monkeypatch.setattr(ocr_mod, "available", lambda: False)
+    with pytest.warns(UserWarning, match="sem texto"):
+        assert convert_file(scanned_pdf, ocr="auto").strip() == ""
 
 
 def test_cli_stdout(sample_pdf, capsys):
@@ -93,3 +131,11 @@ def test_lettered_items_keep_marker(tmp_path):
     md = convert_file(path, ocr="off")
     assert "- a) Administrativamente" in md
     assert "- b) Amigavelmente" in md
+
+
+@needs_ocr
+def test_ocr_ignores_rotated_stamp(scanned_stamp_pdf):
+    md = convert_file(scanned_stamp_pdf, ocr="on")
+    assert "CARIMBO" not in md and "assinado" not in md
+    assert "do corpo do contrato com texto suficiente" in md
+    assert "#" not in md  # o carimbo não pode virar título

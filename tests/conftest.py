@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from reportlab.lib.pagesizes import A4
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 
@@ -22,9 +23,10 @@ def sample_pdf(tmp_path_factory):
         c.setFont("Helvetica-Bold", 16)
         c.drawString(72, 700, "Seção principal")
         c.setFont("Helvetica", 11)
-        c.drawString(72, 670, "Este é um parágrafo com texto normal e uma palavra")
+        first = "Este é um parágrafo com texto normal e uma palavra"
+        c.drawString(72, 670, first)
         c.setFont("Helvetica-Bold", 11)
-        c.drawString(72 + 345, 670, "negrito.")
+        c.drawString(72 + stringWidth(first + " ", "Helvetica", 11), 670, "negrito.")
         c.setFont("Helvetica", 11)
         c.drawString(72, 655, "segunda linha do mesmo parágrafo com hifeniza-")
         c.drawString(72, 640, "ção no fim.")
@@ -46,16 +48,18 @@ def sample_pdf(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def scanned_pdf(tmp_path_factory, sample_pdf):
-    """PDF só com imagem (sem camada de texto): renderiza a amostra e a cola como imagem."""
+    """PDF só com imagens (sem camada de texto): rasteriza as 3 páginas da amostra."""
     import pypdfium2 as pdfium
 
-    path = tmp_path_factory.mktemp("pdf") / "scan.pdf"
-    page = pdfium.PdfDocument(str(sample_pdf))[0]
-    img = page.render(scale=2.5).to_pil().convert("RGB")
-    img_path = path.with_suffix(".png")
-    img.save(img_path)
+    folder = tmp_path_factory.mktemp("pdf")
+    path = folder / "scan.pdf"
+    src = pdfium.PdfDocument(str(sample_pdf))
     c = canvas.Canvas(str(path), pagesize=A4)
-    c.drawImage(str(img_path), 0, 0, width=A4[0], height=A4[1])
+    for n in range(len(src)):
+        img_path = folder / f"p{n}.png"
+        src[n].render(scale=3).to_pil().convert("RGB").save(img_path)
+        c.drawImage(str(img_path), 0, 0, width=A4[0], height=A4[1])
+        c.showPage()
     c.save()
     return path
 
@@ -74,5 +78,21 @@ def rotated_stamp_pdf(tmp_path_factory):
     c.drawString(0, 0, "Documento assinado digitalmente CARIMBO")
     c.restoreState()
     c.showPage()
+    c.save()
+    return path
+
+
+@pytest.fixture(scope="session")
+def scanned_stamp_pdf(tmp_path_factory, rotated_stamp_pdf):
+    """Versão só-imagem do PDF com carimbo lateral rotacionado."""
+    import pypdfium2 as pdfium
+
+    folder = tmp_path_factory.mktemp("pdf")
+    path = folder / "scan_stamp.pdf"
+    png = folder / "stamp.png"
+    page = pdfium.PdfDocument(str(rotated_stamp_pdf))[0]
+    page.render(scale=3).to_pil().convert("RGB").save(png)
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.drawImage(str(png), 0, 0, width=A4[0], height=A4[1])
     c.save()
     return path

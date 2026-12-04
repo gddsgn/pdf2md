@@ -10,7 +10,7 @@ Conversor de **PDF para Markdown** em Python, via linha de comando ou API. Funci
 - Duas colunas, na ordem certa de leitura
 - Imagens, extraídas para uma pasta `<nome>_assets/`
 - Limpeza: remove cabeçalho, rodapé e número de página repetidos, e desfaz hifenização de fim de linha
-- Páginas sem texto (escaneadas): OCR com Tesseract, por padrão em `por+eng`
+- Páginas sem texto (escaneadas): OCR com Tesseract, por padrão em `por+eng`, com títulos, listas, tabelas simples e remoção de cabeçalho/rodapé (veja [Limites do OCR](#limites-do-ocr))
 
 ## Pré-requisitos
 
@@ -21,11 +21,28 @@ O Tesseract precisa estar no `PATH` e ter os dados de idioma **português** (`po
 
 ### macOS
 
+**Mac com Apple Silicon (M1 ou mais novo): Homebrew**
+
 ```bash
 brew install tesseract tesseract-lang
 ```
 
 Sem o Homebrew, instale-o antes em <https://brew.sh>.
+
+**Mac com processador Intel: MacPorts**
+
+O instalador atual do Homebrew recusa Macs Intel ("Homebrew on macOS is only supported on Apple Silicon"). Use o MacPorts:
+
+1. Instale as ferramentas de linha de comando da Apple: `xcode-select --install` (se `xcode-select -p` já mostrar um caminho, pule).
+2. Baixe o instalador `.pkg` da sua versão do macOS em <https://www.macports.org/install.php> e execute.
+3. Abra um terminal **novo** e confira com `port version`.
+4. Instale o Tesseract e os idiomas (pede a senha de administrador e pode demorar, porque compila dependências):
+   ```bash
+   sudo port install tesseract tesseract-por tesseract-eng
+   ```
+5. O MacPorts instala em `/opt/local/bin`. Se `which tesseract` não mostrar nada, adicione ao `PATH` no `~/.zprofile`: `export PATH="/opt/local/bin:$PATH"`.
+
+Para saber qual você tem: `uname -m` mostra `arm64` (Apple Silicon) ou `x86_64` (Intel).
 
 ### Linux
 
@@ -91,6 +108,16 @@ from pdf2md import convert_file
 
 md = convert_file("relatorio.pdf", pages=[1, 2], ocr="auto", assets_dir="assets")
 ```
+
+## Limites do OCR
+
+O OCR reconstrói a estrutura a partir da posição das palavras, então tem limites que o texto normal não tem:
+
+- **Acentos:** o Tesseract às vezes lê `ç`, `ã` e `é` como `c`, `a` e `e`, principalmente em scans de baixa resolução. Confira nomes e valores importantes.
+- **Títulos:** a hierarquia (`#`, `##`, `###`) vem dos tamanhos de linha que aparecem no documento. Não há negrito no OCR, então o nível 4 não existe.
+- **Tabelas:** só tabelas simples, com 3 ou mais linhas alinhadas em colunas, são reconstruídas. Células com várias linhas ou valores em duas linhas (como `R$` acima do número) saem como texto corrido. As linhas de grade são apagadas da imagem antes do OCR.
+- **Texto girado:** carimbos de assinatura digital na margem são ignorados.
+- **Desempenho:** cerca de 5 s por página a 300 dpi.
 
 ## Limites conhecidos
 

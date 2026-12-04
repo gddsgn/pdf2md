@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import statistics
+import warnings
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -147,8 +148,20 @@ def _body_size(pdf: pdfplumber.PDF, sample: int = 30) -> float:
     return counter.most_common(1)[0][0] if counter else 11.0
 
 
-def _heading_level(line: Line, body: float) -> int:
+def _heading_level(line: Line, body: float, ocr_levels: list[float] | None = None) -> int:
+    """`ocr_levels` (OCR): tamanhos mínimos de cada nível, do maior ao menor.
+
+    No OCR a altura vem da tinta (cedilha, parênteses etc. a distorcem), então a
+    hierarquia sai dos tamanhos que aparecem no documento, não de razões fixas.
+    """
     ratio = line.size / body if body else 1
+    if ocr_levels is not None:
+        if len(line.plain.split()) > _OCR_HEADING_MAX_WORDS:
+            return 0
+        for i, floor in enumerate(ocr_levels[:3]):
+            if line.size >= floor:
+                return i + 1
+        return 0
     if ratio >= 1.6:
         return 1
     if ratio >= 1.3:
@@ -165,15 +178,20 @@ def _heading_level(line: Line, body: float) -> int:
     return 0
 
 
-def _lines_to_blocks(lines: list[Line], body: float) -> list[Block]:
+def _lines_to_blocks(
+    lines: list[Line],
+    body: float,
+    para_gap: float = 0.5,
+    ocr_levels: list[float] | None = None,
+) -> list[Block]:
     blocks: list[Block] = []
     cur: Block | None = None
     prev: Line | None = None
     for ln in lines:
-        level = _heading_level(ln, body)
+        level = _heading_level(ln, body, ocr_levels)
         m = _LIST_RE.match(ln.plain)
         gap = (ln.top - prev.bottom) if prev else 0
-        new_para = prev is None or gap > 0.5 * ln.size
+        new_para = prev is None or gap > para_gap * ln.size
 
         if level:
             same = (
@@ -243,32 +261,96 @@ def _repeated_margin_texts(pdf: pdfplumber.PDF) -> set[str]:
     return {t for t, c in counter.items() if t and c >= max(3, n * 0.5)}
 
 
+_OCR_BULLETS = {"*", "«", "©", "°", "¢", "+", "»", "¬", "•", "●"}
+_OCR_HEADING_MAX_WORDS = 15
+_OCR_HEADING_MIN_RATIO = 1.3
+_OCR_PARA_GAP = 0.8  # caixas do OCR são só a "tinta": o vão entre linhas é maior
+
+
+def _ocr_to_line(ln: _ocr.OcrLine) -> Line:
+    words = [w[2] for w in ln.words]
+    if len(words) > 1 and words[0] in _OCR_BULLETS:
+        words[0] = "•"
+    text = " ".join(words)
+    return Line(ln.top, ln.bottom, ln.x0, ln.size, False, text, text)
+
+
+def _ocr_blocks(page: _ocr.OcrPage, body: float, margins, levels: list[float]) -> list[Block]:
+    kept = []
+    for ln in page.lines:
+        in_margin = ln.top < page.height * 0.08 or ln.bottom > page.height * 0.92
+        if in_margin and (_norm(ln.text) in margins or _PAGE_NUM_RE.match(ln.text.strip())):
+            continue
+        kept.append(ln)
+    blocks: list[Block] = []
+    for kind, payload in _ocr.split_tables(kept):
+        if kind == "table":
+            md = _table_to_md(payload)
+            if md:
+                blocks.append(Block(0.0, "table", md))
+        else:
+            lines = [_ocr_to_line(ln) for ln in payload]
+            blocks += _lines_to_blocks(lines, body, para_gap=_OCR_PARA_GAP, ocr_levels=levels)
+    return blocks
+
+
+def _ocr_heading_levels(pages: list[_ocr.OcrPage], body: float) -> list[float]:
+    """Agrupa os tamanhos de linhas curtas e grandes; cada grupo é um nível de título."""
+    sizes = sorted(
+        {
+            ln.size
+            for pg in pages
+            for ln in pg.lines
+            if ln.size >= body * _OCR_HEADING_MIN_RATIO and len(ln.words) <= _OCR_HEADING_MAX_WORDS
+        },
+        reverse=True,
+    )
+    floors: list[float] = []
+    for size in sizes:
+        if floors and size * 1.12 >= floors[-1]:
+            floors[-1] = size  # mesmo grupo: o piso desce
+        else:
+            floors.append(size)
+    return floors
+
+
+def _ocr_margin_texts(pages: list[_ocr.OcrPage]) -> set[str]:
+    n = len(pages)
+    if n < 3:
+        return set()
+    counter: Counter = Counter()
+    for pg in pages:
+        seen = {
+            _norm(ln.text)
+            for ln in pg.lines
+            if ln.top < pg.height * 0.08 or ln.bottom > pg.height * 0.92
+        }
+        counter.update(seen)
+    return {t for t, c in counter.items() if t and c >= max(3, n * 0.5)}
+
+
+def _is_scanned(page) -> bool:
+    up = _upright(page)
+    chars = sum(1 for c in up.chars if c["text"].strip())
+    return chars < _MIN_TEXT_CHARS and bool(page.images)
+
+
 def _page_blocks(
     page,
-    pdf_path: str,
     idx: int,
     body: float,
     margins: set[str],
     assets: Path | None,
-    ocr_mode: str,
-    lang: str,
+    ocr_page: _ocr.OcrPage | None = None,
+    ocr_body: float = 10.0,
+    ocr_margins: frozenset[str] | set[str] = frozenset(),
+    ocr_levels: list[float] | None = None,
 ) -> list[Block]:
     full_page = page
     page = _upright(page)
     text_chars = sum(1 for c in page.chars if c["text"].strip())
-    if text_chars < _MIN_TEXT_CHARS and not page.images:
-        return []
     if text_chars < _MIN_TEXT_CHARS:
-        if ocr_mode == "off" or not _ocr.available():
-            if ocr_mode == "on":
-                raise RuntimeError(
-                    "OCR pedido, mas Tesseract/pytesseract não estão disponíveis "
-                    "(brew install tesseract tesseract-lang; pip install 'pdf2md[ocr]')."
-                )
-            return []
-        txt = _ocr.ocr_page(pdf_path, idx, lang)
-        paras = [p.strip() for p in re.split(r"\n\s*\n", txt) if p.strip()]
-        return [Block(i, "raw", " ".join(p.split("\n"))) for i, p in enumerate(paras)]
+        return _ocr_blocks(ocr_page, ocr_body, ocr_margins, ocr_levels or []) if ocr_page else []
 
     blocks: list[Block] = []
 
@@ -351,11 +433,43 @@ def convert_file(
     with pdfplumber.open(path) as pdf:
         body = _body_size(pdf)
         margins = _repeated_margin_texts(pdf)
-        wanted = [p - 1 for p in pages] if pages else range(len(pdf.pages))
+        wanted = [p - 1 for p in pages] if pages else list(range(len(pdf.pages)))
         for i in wanted:
             if not 0 <= i < len(pdf.pages):
                 raise ValueError(f"Página {i + 1} fora do intervalo (1–{len(pdf.pages)}).")
-            for b in _page_blocks(pdf.pages[i], path, i, body, margins, assets, ocr, lang):
+
+        scanned = [i for i in wanted if ocr != "off" and _is_scanned(pdf.pages[i])]
+        ocr_pages: dict[int, _ocr.OcrPage] = {}
+        if scanned and not _ocr.available():
+            if ocr == "on":
+                raise RuntimeError(
+                    "OCR pedido, mas Tesseract/pytesseract não estão disponíveis. "
+                    "Veja os pré-requisitos no README e use: pip install 'pdf2md[ocr]'."
+                )
+            warnings.warn(
+                f"{len(scanned)} página(s) sem texto foram ignoradas: instale o Tesseract "
+                "para ativar o OCR (veja o README).",
+                stacklevel=2,
+            )
+            scanned = []
+        for i in scanned:
+            ocr_pages[i] = _ocr.read_page(path, i, lang)
+        ocr_body = _ocr.body_size(list(ocr_pages.values()))
+        ocr_margins = _ocr_margin_texts(list(ocr_pages.values()))
+        ocr_levels = _ocr_heading_levels(list(ocr_pages.values()), ocr_body)
+
+        for i in wanted:
+            for b in _page_blocks(
+                pdf.pages[i],
+                i,
+                body,
+                margins,
+                assets,
+                ocr_pages.get(i),
+                ocr_body,
+                ocr_margins,
+                ocr_levels,
+            ):
                 out.append(_render_block(b))
     # junta itens de lista consecutivos sem linha em branco
     text = "\n\n".join(s for s in out if s.strip())
