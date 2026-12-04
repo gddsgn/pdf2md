@@ -141,28 +141,36 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
 
 
 def _attach_currency(lines: list[OcrLine]) -> list[OcrLine]:
-    """Cola o símbolo de moeda (lido como linha à parte, acima do valor) ao número abaixo dele."""
-    symbols = {id(ln) for ln in lines if len(ln.words) == 1 and _CURRENCY.match(ln.words[0][2])}
-    merged: set[int] = set()  # símbolos já colados
-    targets: set[int] = set()  # linhas que já receberam um símbolo
-    for sym in (ln for ln in lines if id(ln) in symbols):
-        best = None
-        for ln in lines:
-            if id(ln) in symbols or id(ln) in targets:
+    """Cola cada símbolo de moeda (lido acima do valor, em linha própria) ao número abaixo.
+
+    Conforme a versão do Tesseract, os símbolos de uma tabela vêm como linhas de uma palavra
+    ou como uma única linha "R$ R$"; por isso o encaixe é feito palavra a palavra.
+    """
+    only_symbols = [ln for ln in lines if ln.words and all(_CURRENCY.match(w[2]) for w in ln.words)]
+    ids = {id(ln) for ln in only_symbols}
+    for sym in only_symbols:
+        left = []
+        for sx0, sx1, text in sym.words:
+            best = None  # (linha, índice da palavra) mais próximo abaixo, com sobreposição em x
+            for ln in lines:
+                gap = ln.top - sym.bottom
+                if id(ln) in ids or ln.top < sym.top or gap > 1.5 * sym.size:
+                    continue
+                for k, (x0, x1, t) in enumerate(ln.words):
+                    if x0 <= sx1 + sym.size and x1 >= sx0 - sym.size and not t.startswith(text):
+                        if best is None or ln.top < best[0].top:
+                            best = (ln, k)
+                        break
+            if best is None:
+                left.append((sx0, sx1, text))
                 continue
-            gap = ln.top - sym.bottom
-            overlaps = ln.x0 <= sym.x1 + sym.size and ln.x1 >= sym.x0 - sym.size
-            closer = best is None or ln.top < best.top
-            if overlaps and ln.top >= sym.top and gap <= 1.5 * sym.size and closer:
-                best = ln
-        if best is None:
-            continue
-        best.words.insert(0, (best.x0 - 1.0, best.x0 - 0.5, sym.words[0][2]))
-        best.top = min(best.top, sym.top)
-        best.bottom = max(best.bottom, sym.bottom)
-        targets.add(id(best))
-        merged.add(id(sym))
-    return [ln for ln in lines if id(ln) not in merged]
+            ln, k = best
+            x0, x1, t = ln.words[k]
+            ln.words[k] = (x0, x1, f"{text} {t}")
+            ln.top = min(ln.top, sym.top)
+            ln.bottom = max(ln.bottom, sym.bottom)
+        sym.words = left
+    return [ln for ln in lines if ln.words]
 
 
 _TALL_GLYPHS = set("()[]{}/|\\\"'")  # inflam a altura da caixa sem indicar fonte maior

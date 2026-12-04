@@ -157,3 +157,20 @@ def test_ocr_cost_table_currency_and_header(scanned_cost_table_pdf):
     assert "Horas" in rows[0] and "mensal" in rows[0].lower()
     assert "R$ 25.754,40" in rows[2] and "R$ 76,65" in rows[2]
     assert "R$ 19.298,16" in rows[5]
+
+
+def test_attach_currency_handles_one_line_of_symbols():
+    # Tesseract 5.3 (Ubuntu) lê "R$ R$" como uma linha só, acima da linha com os valores
+    sym = ocr_mod.OcrLine(100, 107, 300, 480, 7, [(300, 310, "R$"), (460, 470, "R$")])
+    row = ocr_mod.OcrLine(
+        112,
+        120,
+        72,
+        520,
+        7,
+        [(72, 150, "Analista"), (250, 270, "336"), (300, 330, "76,65"), (460, 520, "25.754,40")],
+    )
+    out = ocr_mod._attach_currency([sym, row])
+    assert out == [row]
+    assert [w[2] for w in row.words] == ["Analista", "336", "R$ 76,65", "R$ 25.754,40"]
+    assert row.top == 100
