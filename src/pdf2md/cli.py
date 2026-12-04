@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
-from .converter import convert_file
+from .converter import convert_file, convert_structured
 
 
 def _parse_pages(spec: str) -> list[int]:
@@ -21,6 +21,10 @@ def _parse_pages(spec: str) -> list[int]:
         else:
             pages.append(int(part))
     return pages
+
+
+def _suffix(args) -> str:
+    return ".json" if args.format == "json" else ".md"
 
 
 def _sha256(path: Path) -> str:
@@ -41,7 +45,13 @@ def _free_name(dest: Path) -> Path:
 
 
 def _options(args) -> dict:
-    return {"pages": args.pages, "ocr": args.ocr, "lang": args.lang, "images": args.images}
+    return {
+        "pages": args.pages,
+        "ocr": args.ocr,
+        "lang": args.lang,
+        "images": args.images,
+        "format": args.format,
+    }
 
 
 def _load_manifest(path: Path | None) -> dict:
@@ -110,14 +120,18 @@ def _convert_one(src: Path, dest: Path | None, args, manifest: dict, reports: li
     if args.images and dest is not None:
         assets = dest.with_suffix("").parent / f"{dest.stem}_assets"
     pages_report: list = []
-    md = convert_file(
-        src,
-        pages=_parse_pages(args.pages) if args.pages else None,
-        ocr=args.ocr,
-        lang=args.lang,
-        assets_dir=assets,
-        report=pages_report,
-    )
+    options = {
+        "pages": _parse_pages(args.pages) if args.pages else None,
+        "ocr": args.ocr,
+        "lang": args.lang,
+        "assets_dir": assets,
+    }
+    if args.format == "json":
+        doc = convert_structured(src, **options)
+        pages_report = [{k: v for k, v in pg.items() if k != "blocks"} for pg in doc["pages"]]
+        md = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+    else:
+        md = convert_file(src, report=pages_report, **options)
     if args.report:
         reports.append(
             {"file": str(src), "output": str(dest) if dest else None, "pages": pages_report}
@@ -148,6 +162,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ocr", choices=["auto", "on", "off"], default="auto")
     p.add_argument("--lang", default="por+eng", help="idiomas do Tesseract (padrão: por+eng)")
     p.add_argument("--no-images", dest="images", action="store_false", help="não extrai imagens")
+    p.add_argument(
+        "--format",
+        choices=["md", "json"],
+        default="md",
+        help="md (padrão) ou json: blocos com tipo, texto, página e posição (bbox em pontos)",
+    )
     p.add_argument(
         "--on-exists",
         choices=["skip", "overwrite", "rename"],
@@ -206,7 +226,11 @@ def _run(args, manifest: dict, reports: list) -> int:
         counts = {"done": 0, "skipped": 0, "failed": 0}
         for pdf in pdfs:  # uma falha não interrompe o lote
             try:
-                counts[_convert_one(pdf, out_dir / f"{pdf.stem}.md", args, manifest, reports)] += 1
+                counts[
+                    _convert_one(
+                        pdf, out_dir / f"{pdf.stem}{_suffix(args)}", args, manifest, reports
+                    )
+                ] += 1
             except Exception as e:  # noqa: BLE001 - qualquer erro vai para a fila de falhas
                 _log_failure(args.failures, pdf, e)
                 counts["failed"] += 1
@@ -219,7 +243,7 @@ def _run(args, manifest: dict, reports: list) -> int:
     if not args.input.exists():
         print(f"Arquivo não encontrado: {args.input}", file=sys.stderr)
         return 1
-    dest = None if args.stdout else (args.output or args.input.with_suffix(".md"))
+    dest = None if args.stdout else (args.output or args.input.with_suffix(_suffix(args)))
     try:
         _convert_one(args.input, dest, args, manifest, reports)
     except Exception as e:  # noqa: BLE001

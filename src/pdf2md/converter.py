@@ -31,6 +31,7 @@ class Line:
     bold: bool
     text: str  # com marcação inline (**negrito**, *itálico*)
     plain: str
+    x1: float = 0.0
 
 
 @dataclass
@@ -42,6 +43,9 @@ class Block:
     lines: list[str] = field(default_factory=list)
     size: float = 0.0
     bottom: float = 0.0
+    x0: float = float("inf")  # caixa do bloco na página, em pontos (origem no canto superior esq.)
+    x1: float = 0.0
+    rows: list[list[str]] | None = None  # tabelas: células já limpas
 
 
 def _style(fontname: str) -> tuple[bool, bool]:
@@ -104,6 +108,7 @@ def _words_to_lines(words: list[dict]) -> list[Line]:
                 top=min(w["top"] for w in g),
                 bottom=max(w["bottom"] for w in g),
                 x0=g[0]["x0"],
+                x1=max(w["x1"] for w in g),
                 size=statistics.median(sizes),
                 bold=all(_style(w.get("fontname", ""))[0] for w in g),
                 text=marked,
@@ -132,15 +137,21 @@ def _split_columns(words: list[dict], width: float) -> list[list[dict]]:
     return [left, right]
 
 
-def _table_to_md(rows: list[list]) -> str | None:
-    clean = [
-        [re.sub(r"\s+", " ", (c or "")).replace("|", "\\|").strip() for c in row] for row in rows
-    ]
+def _clean_rows(rows: list[list]) -> list[list[str]] | None:
+    clean = [[re.sub(r"\s+", " ", (c or "")).strip() for c in row] for row in rows]
     clean = [r for r in clean if any(r)]
     if len(clean) < 2 or max(len(r) for r in clean) < 2:
         return None
     n = max(len(r) for r in clean)
-    clean = [r + [""] * (n - len(r)) for r in clean]
+    return [r + [""] * (n - len(r)) for r in clean]
+
+
+def _table_to_md(rows: list[list]) -> str | None:
+    cells = _clean_rows(rows)
+    if cells is None:
+        return None
+    clean = [[c.replace("|", "\\|") for c in row] for row in cells]
+    n = len(clean[0])
     out = ["| " + " | ".join(clean[0]) + " |", "| " + " | ".join(["---"] * n) + " |"]
     out += ["| " + " | ".join(r) + " |" for r in clean[1:]]
     return "\n".join(out)
@@ -286,6 +297,8 @@ def _lines_to_blocks(
         else:
             cur.lines.append(ln.text)
         cur.bottom = ln.bottom
+        cur.x0 = min(cur.x0, ln.x0)
+        cur.x1 = max(cur.x1, ln.x1)
         prev = ln
     return blocks
 
@@ -353,7 +366,7 @@ def _ocr_to_line(ln: _ocr.OcrLine) -> Line:
         if run:
             parts.append(f"**{' '.join(run)}**")
         text = " ".join(parts)
-    return Line(ln.top, ln.bottom, ln.x0, ln.size, ln.bold, text, plain)
+    return Line(ln.top, ln.bottom, ln.x0, ln.size, ln.bold, text, plain, ln.x1)
 
 
 def _ocr_blocks(page: _ocr.OcrPage, body: float, margins, levels: list[float]) -> list[Block]:
@@ -366,9 +379,14 @@ def _ocr_blocks(page: _ocr.OcrPage, body: float, margins, levels: list[float]) -
     blocks: list[Block] = []
     for kind, payload in _ocr.split_tables(kept):
         if kind == "table":
-            md = _table_to_md(payload)
+            rows, box = payload
+            md = _table_to_md(rows)
             if md:
-                blocks.append(Block(0.0, "table", md))
+                blocks.append(
+                    Block(
+                        box[1], "table", md, 0, [], 0.0, box[3], box[0], box[2], _clean_rows(rows)
+                    )
+                )
         else:
             lines = [_ocr_to_line(ln) for ln in payload]
             blocks += _lines_to_blocks(lines, body, para_gap=_OCR_PARA_GAP, ocr_levels=levels)
@@ -442,10 +460,21 @@ def _page_blocks(
     except (ValueError, TypeError, AttributeError):
         found = []
     for t in found:
-        md = _table_to_md(t.extract())
+        raw_rows = t.extract()
+        md = _table_to_md(raw_rows)
         if md:
             table_boxes.append(t.bbox)
-            blocks.append(Block(t.bbox[1], "table", md, bottom=t.bbox[3]))
+            blocks.append(
+                Block(
+                    t.bbox[1],
+                    "table",
+                    md,
+                    bottom=t.bbox[3],
+                    x0=t.bbox[0],
+                    x1=t.bbox[2],
+                    rows=_clean_rows(raw_rows),
+                )
+            )
 
     def outside_tables(w):
         cx, cy = (w["x0"] + w["x1"]) / 2, (w["top"] + w["bottom"]) / 2
@@ -484,7 +513,16 @@ def _page_blocks(
                 full_page.crop(bbox).to_image(resolution=150).save(assets / name)
             except (ValueError, OSError):
                 continue
-            blocks.append(Block(img["top"], "image", f"![imagem]({assets.name}/{name})"))
+            blocks.append(
+                Block(
+                    img["top"],
+                    "image",
+                    f"![imagem]({assets.name}/{name})",
+                    bottom=bbox[3],
+                    x0=bbox[0],
+                    x1=bbox[2],
+                )
+            )
 
     # ordem de leitura: colunas na ordem (esq→dir); tabelas/imagens por posição vertical
     if len(blocks) == 0:
@@ -497,6 +535,82 @@ def _page_blocks(
             result.append(flow.pop(0))
         result.append(ex)
     return result + flow
+
+
+_EMPHASIS = re.compile(r"(\*{1,3})(?=\S)(.+?)(?<=\S)\1")
+_IMAGE_MD = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
+
+
+def _plain(markdown: str) -> str:
+    return _EMPHASIS.sub(r"\2", markdown)
+
+
+def _block_json(b: Block) -> dict | None:
+    kinds = {"para": "paragraph", "list": "list_item"}
+    entry: dict = {"type": kinds.get(b.kind, b.kind)}
+    if b.kind == "heading":
+        entry["level"] = b.level
+        entry["text"] = _plain(join_hyphenated(b.lines))
+    elif b.kind == "list":
+        entry["marker"] = b.text.strip()
+        entry["text"] = _plain(join_hyphenated(b.lines))
+    elif b.kind == "para":
+        entry["text"] = _plain(join_hyphenated(b.lines))
+    elif b.kind == "table":
+        entry["rows"] = b.rows or []
+    elif b.kind == "image":
+        m = _IMAGE_MD.search(b.text)
+        entry["path"] = m.group(1) if m else ""
+    else:
+        return None
+    entry["markdown"] = _render_block(b)
+    if b.x1 > b.x0:  # caixa em pontos, origem no canto superior esquerdo da página
+        entry["bbox"] = [round(v, 1) for v in (b.x0, b.top, b.x1, b.bottom or b.top)]
+    return entry
+
+
+def _page_structure(number: int, pdf_page, blocks: list[Block]) -> dict:
+    items = [e for e in (_block_json(b) for b in blocks) if e and e.get("markdown", "").strip()]
+    return {
+        "page": number,
+        "width": round(float(pdf_page.width), 1),
+        "height": round(float(pdf_page.height), 1),
+        "blocks": items,
+    }
+
+
+def convert_structured(
+    path: str | Path,
+    *,
+    pages: list[int] | None = None,
+    ocr: str = "auto",
+    lang: str = "por+eng",
+    assets_dir: str | Path | None = None,
+) -> dict:
+    """Converte um PDF em estrutura: por página, cada bloco com tipo, texto e posição.
+
+    As posições (`bbox` = [x0, topo, x1, base]) estão em pontos (1/72 de polegada), com a
+    origem no canto superior esquerdo da página, o mesmo sistema de `width` e `height`.
+    Cada página traz também o relatório de revisão (método, confiança do OCR, campos suspeitos).
+    """
+    from . import __version__
+
+    structure: list = []
+    report: list = []
+    convert_file(
+        path,
+        pages=pages,
+        ocr=ocr,
+        lang=lang,
+        assets_dir=assets_dir,
+        report=report,
+        structure=structure,
+    )
+    merged = [
+        {**pg, **{k: v for k, v in rep.items() if k != "page"}}
+        for pg, rep in zip(structure, report, strict=True)
+    ]
+    return {"file": Path(path).name, "pdf2md": __version__, "pages": merged}
 
 
 _REVIEW_CONF = 85  # média de confiança abaixo disso pede revisão da página inteira
@@ -530,11 +644,14 @@ def convert_file(
     lang: str = "por+eng",
     assets_dir: str | Path | None = None,
     report: list | None = None,
+    structure: list | None = None,
 ) -> str:
     """Converte um PDF em Markdown. `pages` usa índices 1-based. `ocr`: auto|on|off.
 
     Se `report` for uma lista, recebe um dict por página com o método (texto ou OCR), a
     confiança do OCR, palavras duvidosas e campos suspeitos (CNPJ, CPF, datas, valores).
+    Se `structure` for uma lista, recebe um dict por página com os blocos e sua posição
+    (veja `convert_structured`).
     """
     path = str(path)
     assets = Path(assets_dir) if assets_dir else None
@@ -570,7 +687,7 @@ def convert_file(
 
         for i in wanted:
             page_out: list[str] = []
-            for b in _page_blocks(
+            page_blocks = _page_blocks(
                 pdf.pages[i],
                 i,
                 body,
@@ -580,9 +697,11 @@ def convert_file(
                 ocr_body,
                 ocr_margins,
                 ocr_levels,
-            ):
-                page_out.append(_render_block(b))
+            )
+            page_out = [_render_block(b) for b in page_blocks]
             out.extend(page_out)
+            if structure is not None:
+                structure.append(_page_structure(i + 1, pdf.pages[i], page_blocks))
             if report is not None:
                 report.append(_page_report(i + 1, ocr_pages.get(i), "\n\n".join(page_out)))
     # junta itens de lista consecutivos sem linha em branco

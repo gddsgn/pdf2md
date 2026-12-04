@@ -129,6 +129,24 @@ Grava um JSON com, por página: o método (`text` ou `ocr`), `needs_review` e, n
 
 O relatório não corrige nada, só indica onde olhar. Uma página fica com `needs_review` se tiver campo suspeito, confiança média abaixo de 85 ou muitas palavras descartadas. Um CNPJ inválido pode ser erro de leitura ou erro do próprio documento. A confiança do Tesseract não é garantia de acerto: nomes, datas e valores continuam pedindo conferência humana.
 
+### Saída em JSON, com página e posição
+
+```bash
+pdf2md contrato.pdf --format json       # grava contrato.json
+pdf2md pasta/ -o saida/ --format json   # lote
+```
+
+Cada página traz `page`, `width`, `height` e a lista `blocks`, na ordem de leitura. Cada bloco tem `type` (`heading`, `paragraph`, `list_item`, `table` ou `image`), o `text` sem marcação, o `markdown` equivalente e o `bbox`. Títulos têm `level`, itens de lista têm `marker`, tabelas têm `rows` (lista de linhas de células) e imagens têm `path`.
+
+```json
+{"type": "list_item", "marker": "- I.", "text": "Não cumprimento de cláusulas...",
+ "markdown": "- I. Não cumprimento de cláusulas...", "bbox": [173.1, 72.1, 465.3, 82.9]}
+```
+
+O `bbox` é `[x0, topo, x1, base]` em pontos (1/72 de polegada), com a origem no canto superior esquerdo da página, o mesmo sistema de `width` e `height`. Serve para citar de onde veio um trecho ou para marcá-lo no PDF. O JSON inclui por página os mesmos campos do relatório de revisão (método, confiança do OCR, `issues` e `needs_review`). O `--manifest` e o `--on-exists` valem também para o JSON.
+
+Na API Python: `convert_structured("contrato.pdf")` devolve o mesmo dicionário.
+
 ### API Python
 
 ```python

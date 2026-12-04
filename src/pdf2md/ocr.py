@@ -356,12 +356,12 @@ def _header_row(lines: list[OcrLine], rows, taken: set[int], skip: set[int]):
 def split_tables(lines: list[OcrLine]) -> list[tuple[str, object]]:
     """Separa trechos de tabela (3+ linhas alinhadas em colunas) do texto corrido.
 
-    Retorna [("lines", [OcrLine...]) | ("table", [[célula...]...])]. A tabela entra na
+    Retorna [("lines", [OcrLine...]) | ("table", ([[célula...]...], (x0, top, x1, bottom)))]. A tabela entra na
     posição da sua primeira linha na ordem de leitura do Tesseract.
     """
     clusters = _row_clusters(lines)
     cells = [_cluster_cells(lines, c) for c in clusters]
-    tables: dict[int, list[list[str]]] = {}  # índice da 1ª linha -> linhas da tabela
+    tables: dict[int, tuple] = {}  # índice da 1ª linha -> (linhas da tabela, caixa)
     consumed: set[int] = set()
     k = 0
     while k < len(clusters):
@@ -390,7 +390,13 @@ def split_tables(lines: list[OcrLine]) -> list[tuple[str, object]]:
                 rows.insert(0, head)
                 members += used
             first = min(members)
-            tables[first] = rows
+            box = (
+                min(lines[i].x0 for i in members),
+                min(lines[i].top for i in members),
+                max(lines[i].x1 for i in members),
+                max(lines[i].bottom for i in members),
+            )
+            tables[first] = (rows, box)
             consumed.update(members)
             k = j
         else:

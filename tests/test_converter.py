@@ -319,3 +319,52 @@ def test_mark_bold_needs_enough_text():
     line = ocr_mod.OcrLine(0, 10, 0, 100, 10, [(0, 50, "Titulo")], [9.0])
     ocr_mod.mark_bold([ocr_mod.OcrPage(600, 800, [line])])
     assert line.bold is False  # poucas palavras medidas: não dá para saber o que é comum
+
+
+def test_structured_blocks_have_page_and_position(sample_pdf):
+    from pdf2md import convert_structured
+
+    doc = convert_structured(sample_pdf, ocr="off")
+    assert doc["file"] == sample_pdf.name and doc["pdf2md"]
+    assert [p["page"] for p in doc["pages"]] == [1, 2, 3]
+    types = {b["type"] for p in doc["pages"] for b in p["blocks"]}
+    assert {"heading", "paragraph", "table"} <= types
+    for pg in doc["pages"]:
+        assert pg["method"] == "text" and pg["width"] > 0
+        tops = []
+        for b in pg["blocks"]:
+            x0, top, x1, bottom = b["bbox"]
+            assert 0 <= x0 < x1 <= pg["width"] + 1 and 0 <= top <= bottom <= pg["height"] + 1
+            tops.append(top)
+        assert tops == sorted(tops)  # ordem de leitura de cima para baixo (página de 1 coluna)
+    heading = next(b for p in doc["pages"] for b in p["blocks"] if b["type"] == "heading")
+    assert heading["text"] == "Título 1" and heading["level"] == 1
+    table = next(b for p in doc["pages"] for b in p["blocks"] if b["type"] == "table")
+    assert len(table["rows"]) >= 2 and all(isinstance(c, str) for c in table["rows"][0])
+
+
+def test_structured_list_item_and_plain_text(roman_pdf):
+    from pdf2md import convert_structured
+
+    blocks = convert_structured(roman_pdf, ocr="off")["pages"][0]["blocks"]
+    item = next(b for b in blocks if b["type"] == "list_item")
+    assert item["marker"] == "- I." and item["text"].startswith("Não cumprimento")
+    assert "**" not in item["text"] and item["markdown"].startswith("- I. ")
+
+
+def test_cli_json_format(sample_pdf, tmp_path):
+    folder = _folder_with(tmp_path, sample_pdf, "a.pdf")
+    assert main([str(folder), "--format", "json", "--ocr", "off", "--no-images"]) == 0
+    doc = json.loads((folder / "a.json").read_text(encoding="utf-8"))
+    assert len(doc["pages"]) == 3 and doc["pages"][0]["blocks"]
+    assert not (folder / "a.md").exists()
+
+
+@needs_ocr
+def test_structured_ocr_page(scanned_pdf):
+    from pdf2md import convert_structured
+
+    doc = convert_structured(scanned_pdf, ocr="on")
+    pg = doc["pages"][0]
+    assert pg["method"] == "ocr" and pg["mean_confidence"] > 0
+    assert all(b["bbox"][2] > b["bbox"][0] for b in pg["blocks"])
