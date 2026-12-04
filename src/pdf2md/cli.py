@@ -160,7 +160,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stdout", action="store_true", help="escreve o Markdown na saída padrão")
     p.add_argument("--pages", help="páginas, ex.: 1-3,7 (começa em 1)")
     p.add_argument("--ocr", choices=["auto", "on", "off"], default="auto")
-    p.add_argument("--lang", default="por+eng", help="idiomas do Tesseract (padrão: por+eng)")
+    p.add_argument(
+        "--lang",
+        default="auto",
+        help="idioma do Tesseract: auto (padrão, escolhe entre por e eng), por, eng, por+eng...",
+    )
     p.add_argument("--no-images", dest="images", action="store_false", help="não extrai imagens")
     p.add_argument(
         "--format",

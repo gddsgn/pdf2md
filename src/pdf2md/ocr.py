@@ -47,6 +47,7 @@ class OcrPage:
     words: int = 0  # palavras mantidas
     discarded: int = 0  # palavras descartadas por confiança abaixo de MIN_CONF
     suspects: list[tuple[str, float]] = field(default_factory=list)  # (palavra, confiança)
+    lang: str = ""  # idioma(s) usados no Tesseract
 
 
 def available() -> bool:
@@ -202,6 +203,7 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
         words=len(confs),
         discarded=discarded,
         suspects=suspects,
+        lang=lang,
     )
 
 
@@ -458,3 +460,37 @@ def _runs_of_two(flags: list[bool], ratios: list[float | None]) -> list[bool]:
             out[i:j] = [True] * (j - i)
         i = j
     return out
+
+
+AUTO_CANDIDATES = ("por", "eng")  # português primeiro: é o desempate
+_AUTO_MARGIN = 2.0  # pontos de confiança média que outro idioma precisa ganhar
+
+
+def installed_languages() -> set[str]:
+    import pytesseract
+
+    try:
+        return set(pytesseract.get_languages(config=""))
+    except Exception:  # noqa: BLE001 - versões antigas ou instalação incompleta
+        return set()
+
+
+def pick_language(pdf_path: str, page_index: int) -> tuple[str, OcrPage | None]:
+    """Escolhe o idioma do OCR comparando a confiança numa página de amostra.
+
+    Misturar modelos ("por+eng") faz o Tesseract trocar letras acentuadas por versões sem
+    acento, então a melhor leitura vem de um idioma só. Vence o português, salvo se outro
+    idioma tiver confiança média bem maior. Devolve também a página já lida, para não
+    repetir o OCR dela.
+    """
+    have = [lang for lang in AUTO_CANDIDATES if lang in installed_languages()]
+    if not have:
+        return "por+eng", None
+    best = read_page(pdf_path, page_index, have[0])
+    for lang in have[1:]:
+        page = read_page(pdf_path, page_index, lang)
+        # o português lê inglês quase tão bem quanto o inglês; já o contrário perde os acentos.
+        # Por isso os demais só vencem com folga.
+        if (page.mean_conf or 0.0) > (best.mean_conf or 0.0) + _AUTO_MARGIN:
+            best = page
+    return best.lang, best

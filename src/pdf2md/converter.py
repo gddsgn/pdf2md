@@ -348,6 +348,10 @@ def _ocr_to_line(ln: _ocr.OcrLine) -> Line:
     words = [w[2] for w in ln.words]
     if len(words) > 1 and words[0] in _OCR_BULLETS:
         words[0] = "•"
+    elif len(words) > 1 and words[0] == "|":
+        words[0] = "I"  # o OCR lê o numeral romano "I" como barra; e "|" abriria uma "tabela"
+    elif words and words[0].startswith("|"):
+        words[0] = "\\" + words[0]  # "|)" no começo da linha viraria uma linha de tabela
     plain = " ".join(words)
     text = plain
     if ln.bold:
@@ -584,7 +588,7 @@ def convert_structured(
     *,
     pages: list[int] | None = None,
     ocr: str = "auto",
-    lang: str = "por+eng",
+    lang: str = "auto",
     assets_dir: str | Path | None = None,
 ) -> dict:
     """Converte um PDF em estrutura: por página, cada bloco com tipo, texto e posição.
@@ -621,6 +625,7 @@ def _page_report(number: int, ocr_page: _ocr.OcrPage | None, text: str) -> dict:
     entry: dict = {"page": number, "method": "ocr" if ocr_page else "text"}
     review = bool(issues)
     if ocr_page is not None:
+        entry["language"] = ocr_page.lang
         entry["mean_confidence"] = ocr_page.mean_conf
         entry["discarded_words"] = ocr_page.discarded
         entry["low_confidence_words"] = [
@@ -641,7 +646,7 @@ def convert_file(
     *,
     pages: list[int] | None = None,
     ocr: str = "auto",
-    lang: str = "por+eng",
+    lang: str = "auto",
     assets_dir: str | Path | None = None,
     report: list | None = None,
     structure: list | None = None,
@@ -678,8 +683,13 @@ def convert_file(
                 stacklevel=2,
             )
             scanned = []
+        if scanned and lang == "auto":
+            lang, sample = _ocr.pick_language(path, scanned[0])
+            if sample is not None:
+                ocr_pages[scanned[0]] = sample
         for i in scanned:
-            ocr_pages[i] = _ocr.read_page(path, i, lang)
+            if i not in ocr_pages:
+                ocr_pages[i] = _ocr.read_page(path, i, lang)
         _ocr.mark_bold(list(ocr_pages.values()))
         ocr_body = _ocr.body_size(list(ocr_pages.values()))
         ocr_margins = _ocr_margin_texts(list(ocr_pages.values()))

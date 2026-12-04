@@ -10,14 +10,14 @@ Conversor de **PDF para Markdown** em Python, via linha de comando ou API. Funci
 - Duas colunas, na ordem certa de leitura
 - Imagens, extraídas para uma pasta `<nome>_assets/`
 - Limpeza: remove cabeçalho, rodapé e número de página repetidos, e desfaz hifenização de fim de linha
-- Páginas sem texto (escaneadas): OCR com Tesseract, por padrão em `por+eng`, com títulos, listas, tabelas simples e remoção de cabeçalho/rodapé (veja [Limites do OCR](#limites-do-ocr))
+- Páginas sem texto (escaneadas): OCR com Tesseract, com idioma escolhido sozinho (português ou inglês), com títulos, listas, tabelas simples e remoção de cabeçalho/rodapé (veja [Limites do OCR](#limites-do-ocr))
 
 ## Pré-requisitos
 
 - **Python 3.10 ou superior** (`python --version`).
 - **Tesseract OCR**: só é necessário para PDFs escaneados (páginas sem texto selecionável). Para PDFs com texto, pule esta seção. Sem o Tesseract, o conversor ignora as páginas escaneadas; com `--ocr on` ele para com uma mensagem de erro.
 
-O Tesseract precisa estar no `PATH` e ter os dados de idioma **português** (`por`), usado por padrão junto com o inglês (`eng`).
+O Tesseract precisa estar no `PATH` e ter os dados de idioma **português** (`por`). O inglês (`eng`) é opcional: por padrão (`--lang auto`) o `pdf2md` lê uma página de amostra em cada idioma instalado e fica com o de maior confiança, preferindo o português.
 
 ### macOS
 
@@ -95,7 +95,7 @@ pdf2md relatorio.pdf -o saida/doc.md    # destino escolhido
 pdf2md relatorio.pdf --stdout           # imprime na saída padrão
 pdf2md relatorio.pdf --pages 1-3,7      # só algumas páginas
 pdf2md pasta/ -o saida/                 # lote: todos os PDFs da pasta
-pdf2md scan.pdf --ocr on --lang eng     # força OCR, só inglês
+pdf2md scan.pdf --ocr on --lang eng     # força OCR e o idioma (padrão: auto)
 pdf2md doc.pdf --no-images              # sem extrair imagens
 ```
 
@@ -163,7 +163,7 @@ md = convert_file("relatorio.pdf", report=report)
 O OCR reconstrói a estrutura a partir da posição das palavras, então tem limites que o texto normal não tem:
 
 - **Algarismos romanos:** `I`, `II`, `III`... viram lista quando têm pontuação (`I)`, `I.`, `I -`), estão em negrito ou fazem parte de uma sequência. No OCR o numeral às vezes não é lido (`II` some com frequência), e esse item sai como parágrafo, sem inventar o número que faltou.
-- **Acentos:** o Tesseract às vezes lê `ç`, `ã` e `é` como `c`, `a` e `e`, principalmente em scans de baixa resolução. Confira nomes e valores importantes.
+- **Acentos:** misturar idiomas (`--lang por+eng`) faz o Tesseract trocar `ç`, `ã` e `é` por `c`, `a` e `e`; num contrato real, só 29% das palavras acentuadas saíam certas, contra 99% com `por` sozinho. Por isso o padrão `auto` usa um idioma só. Scans de baixa resolução ainda podem perder acentos. Confira nomes e valores importantes.
 - **Títulos e negrito:** a hierarquia (`#`, `##`, `###`) vem dos tamanhos de linha que aparecem no documento. O Tesseract não informa negrito, então ele é estimado pela espessura do traço em relação ao resto do documento: linha curta em negrito vira título de nível 4 (`####`) e sequências de palavras bem mais grossas, como `**CLÁUSULA QUINTA**`, viram negrito. A estimativa é conservadora: marcadores curtos como `§ 2º` e negrito de uma palavra só costumam não ser detectados, e scans de baixa resolução ou muito ruidosos podem falhar.
 - **Tabelas:** só tabelas simples, com 3 ou mais linhas alinhadas em colunas, são reconstruídas. O símbolo de moeda lido acima do número (`R$` em linha própria) é colado ao valor e o cabeçalho quebrado em várias linhas é montado por coluna. Células com várias linhas de texto continuam saindo como texto corrido. As linhas de grade são apagadas da imagem antes do OCR.
 - **Texto girado:** carimbos de assinatura digital na margem são ignorados.

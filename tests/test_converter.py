@@ -368,3 +368,32 @@ def test_structured_ocr_page(scanned_pdf):
     pg = doc["pages"][0]
     assert pg["method"] == "ocr" and pg["mean_confidence"] > 0
     assert all(b["bbox"][2] > b["bbox"][0] for b in pg["blocks"])
+
+
+@needs_ocr
+def test_ocr_auto_language_keeps_accents(scanned_pdf):
+    if "por" not in ocr_mod.installed_languages():
+        pytest.skip("modelo português do Tesseract não instalado")
+    assert ocr_mod.pick_language(str(scanned_pdf), 0)[0] == "por"
+    report: list = []
+    md = convert_file(scanned_pdf, ocr="on", report=report)
+    assert report[0]["language"] == "por"
+    assert "Título" in md  # com "por+eng" o Tesseract devolvia "Titulo"
+
+
+@needs_ocr
+def test_ocr_explicit_language_is_respected(scanned_pdf):
+    report: list = []
+    convert_file(scanned_pdf, ocr="on", lang="eng", report=report)
+    assert report[0]["language"] == "eng"
+
+
+def test_ocr_leading_bar_is_not_a_table_row():
+    from pdf2md.converter import _ocr_to_line
+
+    bar = ocr_mod.OcrLine(
+        0, 10, 0, 100, 10, [(0, 5, "|"), (10, 60, "Não"), (70, 99, "cumprimento")]
+    )
+    assert _ocr_to_line(bar).plain.startswith("I Não")
+    paren = ocr_mod.OcrLine(0, 10, 0, 100, 10, [(0, 5, "|)"), (10, 60, "descumprimento")])
+    assert _ocr_to_line(paren).plain.startswith("\\|)")
