@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unicodedata
 
 import pytest
@@ -174,3 +175,67 @@ def test_attach_currency_handles_one_line_of_symbols():
     assert out == [row]
     assert [w[2] for w in row.words] == ["Analista", "336", "R$ 76,65", "R$ 25.754,40"]
     assert row.top == 100
+
+
+def _folder_with(tmp_path, sample_pdf, *names):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    for n in names:
+        (folder / n).write_bytes(sample_pdf.read_bytes())
+    return folder
+
+
+def test_cli_does_not_overwrite_existing_md(sample_pdf, tmp_path):
+    folder = _folder_with(tmp_path, sample_pdf, "a.pdf")
+    (folder / "a.md").write_text("MEU TEXTO", encoding="utf-8")
+    assert main([str(folder), "--ocr", "off", "--no-images"]) == 0
+    assert (folder / "a.md").read_text(encoding="utf-8") == "MEU TEXTO"
+
+
+def test_cli_on_exists_rename_and_overwrite(sample_pdf, tmp_path):
+    folder = _folder_with(tmp_path, sample_pdf, "a.pdf")
+    (folder / "a.md").write_text("MEU TEXTO", encoding="utf-8")
+    args = [str(folder), "--ocr", "off", "--no-images", "--on-exists"]
+    assert main([*args, "rename"]) == 0
+    assert (folder / "a.md").read_text(encoding="utf-8") == "MEU TEXTO"
+    assert (folder / "a_1.md").read_text(encoding="utf-8").startswith("# Título 1")
+    assert main([*args, "overwrite"]) == 0
+    assert (folder / "a.md").read_text(encoding="utf-8").startswith("# Título 1")
+
+
+def test_cli_manifest_skips_unchanged_pdf(sample_pdf, tmp_path, capsys):
+    folder = _folder_with(tmp_path, sample_pdf, "a.pdf")
+    manifest = tmp_path / "m.json"
+    args = [str(folder), "--ocr", "off", "--no-images", "--manifest", str(manifest)]
+    assert main(args) == 0
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    (entry,) = data.values()
+    assert len(entry["sha256"]) == 64 and entry["version"]
+    (folder / "a.md").unlink()  # sem o .md de saída, o registro não vale
+    assert main(args) == 0
+    assert (folder / "a.md").exists()
+    capsys.readouterr()
+    assert main(args) == 0
+    assert "já convertido" in capsys.readouterr().err
+    (folder / "a.pdf").write_bytes(b"%PDF-1.4 outro conteudo")  # PDF mudou: nova conversão
+    assert main([*args, "--on-exists", "overwrite"]) == 3  # falha: PDF inválido, registrada
+
+
+def test_cli_failures_go_to_queue_and_batch_continues(sample_pdf, tmp_path):
+    folder = _folder_with(tmp_path, sample_pdf, "a.pdf", "c.pdf")
+    (folder / "b.pdf").write_bytes(b"isto nao e um pdf")
+    queue = tmp_path / "falhas.jsonl"
+    code = main([str(folder), "--ocr", "off", "--no-images", "--failures", str(queue)])
+    assert code == 3
+    assert (folder / "a.md").exists() and (folder / "c.md").exists()
+    assert not (folder / "b.md").exists()
+    (line,) = queue.read_text(encoding="utf-8").splitlines()
+    entry = json.loads(line)
+    assert entry["file"].endswith("b.pdf") and entry["error"] and entry["at"]
+
+
+def test_cli_leaves_source_pdf_untouched(sample_pdf, tmp_path):
+    folder = _folder_with(tmp_path, sample_pdf, "a.pdf")
+    before = (folder / "a.pdf").read_bytes()
+    assert main([str(folder), "--ocr", "off", "--no-images"]) == 0
+    assert (folder / "a.pdf").read_bytes() == before

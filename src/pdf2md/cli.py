@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
@@ -19,7 +23,89 @@ def _parse_pages(spec: str) -> list[int]:
     return pages
 
 
-def _convert_one(src: Path, dest: Path | None, args) -> None:
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _free_name(dest: Path) -> Path:
+    n = 1
+    while True:
+        cand = dest.with_name(f"{dest.stem}_{n}{dest.suffix}")
+        if not cand.exists():
+            return cand
+        n += 1
+
+
+def _options(args) -> dict:
+    return {"pages": args.pages, "ocr": args.ocr, "lang": args.lang, "images": args.images}
+
+
+def _load_manifest(path: Path | None) -> dict:
+    if path is None or not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"manifesto ilegível ({path}): {e}") from e
+
+
+def _save_manifest(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _write_atomic(dest: Path, text: str) -> None:
+    """Escreve num temporário e renomeia: uma falha no meio nunca deixa um .md pela metade."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, dest)
+
+
+def _log_failure(path: Path | None, src: Path, error: Exception) -> None:
+    print(f"FALHA {src}: {error}", file=sys.stderr)
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "file": str(src),
+        "error": f"{type(error).__name__}: {error}",
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _convert_one(src: Path, dest: Path | None, args, manifest: dict) -> str:
+    """Converte um PDF. Retorna "done" ou "skipped"."""
+    digest = key = None
+    if dest is not None:
+        if dest.resolve() == src.resolve():
+            raise ValueError("o destino não pode ser o próprio PDF")
+        key = str(src.resolve())
+        digest = _sha256(src) if args.manifest else None
+        done = manifest.get(key)
+        if (
+            done
+            and done.get("sha256") == digest
+            and done.get("options") == _options(args)
+            and done.get("version") == __version__
+            and Path(done.get("output", "")).exists()
+        ):
+            print(f"pulado (já convertido): {src}", file=sys.stderr)
+            return "skipped"
+        if dest.exists():
+            if args.on_exists == "skip":
+                print(f"pulado ({dest.name} já existe): {src}", file=sys.stderr)
+                return "skipped"
+            if args.on_exists == "rename":
+                dest = _free_name(dest)
     assets = None
     if args.images and dest is not None:
         assets = dest.with_suffix("").parent / f"{dest.stem}_assets"
@@ -32,10 +118,19 @@ def _convert_one(src: Path, dest: Path | None, args) -> None:
     )
     if dest is None:
         sys.stdout.write(md)
-    else:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(md, encoding="utf-8")
-        print(f"{src} -> {dest}", file=sys.stderr)
+        return "done"
+    _write_atomic(dest, md)
+    print(f"{src} -> {dest}", file=sys.stderr)
+    if args.manifest:
+        manifest[key] = {
+            "sha256": digest,
+            "output": str(dest),
+            "options": _options(args),
+            "version": __version__,
+            "converted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        _save_manifest(args.manifest, manifest)
+    return "done"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,6 +142,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ocr", choices=["auto", "on", "off"], default="auto")
     p.add_argument("--lang", default="por+eng", help="idiomas do Tesseract (padrão: por+eng)")
     p.add_argument("--no-images", dest="images", action="store_false", help="não extrai imagens")
+    p.add_argument(
+        "--on-exists",
+        choices=["skip", "overwrite", "rename"],
+        default="skip",
+        help="se o .md já existe: pular (padrão), sobrescrever ou gravar com sufixo _1, _2...",
+    )
+    p.add_argument(
+        "--manifest",
+        type=Path,
+        help="JSON com o SHA-256 de cada PDF convertido; PDFs iguais não são convertidos de novo",
+    )
+    p.add_argument(
+        "--failures", type=Path, help="arquivo .jsonl que recebe uma linha por PDF que falhou"
+    )
     p.add_argument("--version", action="version", version=f"pdf2md {__version__}")
     args = p.parse_args(argv)
 
@@ -56,22 +165,37 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
     try:
-        if args.input.is_dir():
-            out_dir = args.output or args.input
-            pdfs = sorted(args.input.glob("*.pdf"))
-            if not pdfs:
-                print("Nenhum PDF encontrado.", file=sys.stderr)
-                return 1
-            for pdf in pdfs:
-                _convert_one(pdf, out_dir / f"{pdf.stem}.md", args)
-        else:
-            if not args.input.exists():
-                print(f"Arquivo não encontrado: {args.input}", file=sys.stderr)
-                return 1
-            dest = None if args.stdout else (args.output or args.input.with_suffix(".md"))
-            _convert_one(args.input, dest, args)
-    except (RuntimeError, ValueError) as e:
+        manifest = _load_manifest(args.manifest)
+    except ValueError as e:
         print(f"Erro: {e}", file=sys.stderr)
+        return 2
+    if args.input.is_dir():
+        out_dir = args.output or args.input
+        pdfs = sorted(args.input.glob("*.pdf"))
+        if not pdfs:
+            print("Nenhum PDF encontrado.", file=sys.stderr)
+            return 1
+        counts = {"done": 0, "skipped": 0, "failed": 0}
+        for pdf in pdfs:  # uma falha não interrompe o lote
+            try:
+                counts[_convert_one(pdf, out_dir / f"{pdf.stem}.md", args, manifest)] += 1
+            except Exception as e:  # noqa: BLE001 - qualquer erro vai para a fila de falhas
+                _log_failure(args.failures, pdf, e)
+                counts["failed"] += 1
+        print(
+            f"{counts['done']} convertido(s), {counts['skipped']} pulado(s), "
+            f"{counts['failed']} falha(s)",
+            file=sys.stderr,
+        )
+        return 3 if counts["failed"] else 0
+    if not args.input.exists():
+        print(f"Arquivo não encontrado: {args.input}", file=sys.stderr)
+        return 1
+    dest = None if args.stdout else (args.output or args.input.with_suffix(".md"))
+    try:
+        _convert_one(args.input, dest, args, manifest)
+    except Exception as e:  # noqa: BLE001
+        _log_failure(args.failures, args.input, e)
         return 2
     return 0
 

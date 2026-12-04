@@ -101,6 +101,20 @@ pdf2md doc.pdf --no-images              # sem extrair imagens
 
 `--ocr auto` (padrão) usa OCR só nas páginas sem camada de texto.
 
+### Lotes e documentos importantes
+
+Os PDFs originais nunca são alterados, e o `.md` é gravado num arquivo temporário e só então renomeado, então uma falha não deixa um arquivo pela metade.
+
+```bash
+pdf2md pasta/ -o saida/ --manifest saida/processados.json --failures saida/falhas.jsonl
+```
+
+- `--on-exists skip|overwrite|rename`: o que fazer quando o `.md` já existe. O padrão é `skip`, que **não sobrescreve**. `rename` grava `nome_1.md`, `nome_2.md`... e `overwrite` substitui.
+- `--manifest ARQ.json`: registra o SHA-256 de cada PDF convertido, as opções e a versão do pdf2md. Um PDF idêntico, com as mesmas opções e a mesma versão, não é convertido de novo. Se o PDF mudar, ele é convertido outra vez, respeitando `--on-exists`.
+- `--failures ARQ.jsonl`: no modo lote, um PDF que falha não interrompe os demais. Cada falha vira uma linha com arquivo, motivo e data, e o comando termina com código 3.
+
+Códigos de saída: `0` ok, `1` nada a converter, `2` erro de uso ou de arquivo único, `3` houve falhas no lote.
+
 ### API Python
 
 ```python
