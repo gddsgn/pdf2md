@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import pytest
+
+from pdf2md import convert_file
+from pdf2md import ocr as ocr_mod
+from pdf2md.cli import main
+
+
+def test_headings_and_inline(sample_pdf):
+    md = convert_file(sample_pdf, ocr="off")
+    assert "# Título 1" in md
+    assert "## Seção principal" in md or "### Seção principal" in md
+    assert "**negrito.**" in md
+
+
+def test_hyphenation_joined(sample_pdf):
+    md = convert_file(sample_pdf, ocr="off")
+    assert "hifenização no fim." in md
+
+
+def test_lists(sample_pdf):
+    md = convert_file(sample_pdf, ocr="off")
+    assert "- primeiro item\n- segundo item" in md
+    assert "1. passo um\n2. passo dois" in md
+
+
+def test_table(sample_pdf):
+    md = convert_file(sample_pdf, ocr="off")
+    assert "| Nome | Valor | Status |" in md
+    assert "| --- | --- | --- |" in md
+    assert "| B | 20 | falha |" in md
+
+
+def test_header_footer_removed(sample_pdf):
+    md = convert_file(sample_pdf, ocr="off")
+    assert "Relatório Anual" not in md
+    assert "Página 1" not in md
+
+
+def test_pages_selection(sample_pdf):
+    md = convert_file(sample_pdf, pages=[2], ocr="off")
+    assert "Título 2" in md and "Título 1" not in md
+
+
+def test_page_out_of_range(sample_pdf):
+    with pytest.raises(ValueError):
+        convert_file(sample_pdf, pages=[9], ocr="off")
+
+
+def test_scanned_without_ocr_is_empty(scanned_pdf):
+    assert convert_file(scanned_pdf, ocr="off").strip() == ""
+
+
+@pytest.mark.skipif(not ocr_mod.available(), reason="Tesseract não instalado")
+def test_scanned_with_ocr(scanned_pdf):
+    md = convert_file(scanned_pdf, ocr="on", lang="eng")
+    assert "Secao principal" in md.replace("ç", "c").replace("ã", "a") or "principal" in md
+
+
+def test_cli_stdout(sample_pdf, capsys):
+    assert main([str(sample_pdf), "--stdout", "--ocr", "off"]) == 0
+    assert "# Título 1" in capsys.readouterr().out
+
+
+def test_cli_batch(sample_pdf, tmp_path):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.pdf").write_bytes(sample_pdf.read_bytes())
+    out = tmp_path / "out"
+    assert main([str(folder), "-o", str(out), "--ocr", "off", "--no-images"]) == 0
+    assert (out / "a.md").read_text().startswith("# Título 1")

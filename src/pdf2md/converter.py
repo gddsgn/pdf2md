@@ -1,0 +1,356 @@
+"""Conversão PDF → Markdown (pdfplumber para texto/tabelas, pypdfium2 para imagens)."""
+
+from __future__ import annotations
+
+import re
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pdfplumber
+
+from . import ocr as _ocr
+from .postprocess import finalize, join_hyphenated
+
+_LIST_RE = re.compile(r"^(?:([•●▪◦·\-–—*])|(\d{1,3}[.)])|([a-zA-Z][.)]))\s+")
+_PAGE_NUM_RE = re.compile(
+    r"^(?:p[áa]g(?:ina)?\.?\s*|page\s*)?\d{1,4}(?:\s*(?:/|de|of)\s*\d{1,4})?$", re.IGNORECASE
+)
+_MIN_TEXT_CHARS = 20  # abaixo disso a página é tratada como escaneada
+
+
+@dataclass
+class Line:
+    top: float
+    bottom: float
+    x0: float
+    size: float
+    bold: bool
+    text: str  # com marcação inline (**negrito**, *itálico*)
+    plain: str
+
+
+@dataclass
+class Block:
+    top: float
+    kind: str  # heading | para | list | table | image | raw
+    text: str
+    level: int = 0
+    lines: list[str] = field(default_factory=list)
+    size: float = 0.0
+    bottom: float = 0.0
+
+
+def _style(fontname: str) -> tuple[bool, bool]:
+    f = (fontname or "").lower()
+    bold = any(k in f for k in ("bold", "black", "heavy", "semibold", "demi"))
+    italic = any(k in f for k in ("italic", "oblique"))
+    return bold, italic
+
+
+def _wrap(text: str, bold: bool, italic: bool) -> str:
+    if bold and italic:
+        return f"***{text}***"
+    if bold:
+        return f"**{text}**"
+    if italic:
+        return f"*{text}*"
+    return text
+
+
+_CID_BULLET = re.compile(r"\(cid:(?:127|8226|183|149)\)")
+
+
+def _words_to_lines(words: list[dict]) -> list[Line]:
+    # fontes padrão sem mapeamento Unicode expõem o marcador como (cid:127)
+    words = [{**w, "text": _CID_BULLET.sub("•", w["text"])} for w in words]
+    words = sorted(words, key=lambda w: (round(w["top"], 0), w["x0"]))
+    groups: list[list[dict]] = []
+    for w in words:
+        mid = (w["top"] + w["bottom"]) / 2
+        if groups:
+            g = groups[-1]
+            gmid = sum((x["top"] + x["bottom"]) / 2 for x in g) / len(g)
+            gh = max(x["bottom"] - x["top"] for x in g)
+            if abs(mid - gmid) <= 0.5 * gh:
+                g.append(w)
+                continue
+        groups.append([w])
+
+    lines = []
+    for g in groups:
+        g.sort(key=lambda w: w["x0"])
+        runs: list[tuple[bool, bool, list[str]]] = []
+        for w in g:
+            b, i = _style(w.get("fontname", ""))
+            if runs and runs[-1][0] == b and runs[-1][1] == i:
+                runs[-1][2].append(w["text"])
+            else:
+                runs.append((b, i, [w["text"]]))
+        marked = " ".join(_wrap(" ".join(t), b, i) for b, i, t in runs)
+        plain = " ".join(w["text"] for w in g)
+        sizes = [round(w.get("size", 0) * 2) / 2 for w in g]
+        lines.append(
+            Line(
+                top=min(w["top"] for w in g),
+                bottom=max(w["bottom"] for w in g),
+                x0=g[0]["x0"],
+                size=statistics.median(sizes),
+                bold=all(_style(w.get("fontname", ""))[0] for w in g),
+                text=marked,
+                plain=plain,
+            )
+        )
+    return lines
+
+
+def _split_columns(words: list[dict], width: float) -> list[list[dict]]:
+    """Detecta duas colunas por uma calha vertical livre perto do meio da página."""
+    if len(words) < 40:
+        return [words]
+    lo, hi = int(width * 0.35), int(width * 0.65)
+    best = None
+    for x in range(lo, hi):
+        if not any(w["x0"] < x < w["x1"] for w in words):
+            best = x
+            break
+    if best is None:
+        return [words]
+    left = [w for w in words if w["x1"] <= best]
+    right = [w for w in words if w["x0"] >= best]
+    if min(len(left), len(right)) < 0.2 * len(words):
+        return [words]
+    return [left, right]
+
+
+def _table_to_md(rows: list[list]) -> str | None:
+    clean = [
+        [re.sub(r"\s+", " ", (c or "")).replace("|", "\\|").strip() for c in row] for row in rows
+    ]
+    clean = [r for r in clean if any(r)]
+    if len(clean) < 2 or max(len(r) for r in clean) < 2:
+        return None
+    n = max(len(r) for r in clean)
+    clean = [r + [""] * (n - len(r)) for r in clean]
+    out = ["| " + " | ".join(clean[0]) + " |", "| " + " | ".join(["---"] * n) + " |"]
+    out += ["| " + " | ".join(r) + " |" for r in clean[1:]]
+    return "\n".join(out)
+
+
+def _body_size(pdf: pdfplumber.PDF, sample: int = 30) -> float:
+    counter: Counter = Counter()
+    for page in pdf.pages[:sample]:
+        for c in page.chars:
+            if c["text"].strip():
+                counter[round(c["size"] * 2) / 2] += 1
+    return counter.most_common(1)[0][0] if counter else 11.0
+
+
+def _heading_level(line: Line, body: float) -> int:
+    ratio = line.size / body if body else 1
+    if ratio >= 1.6:
+        return 1
+    if ratio >= 1.3:
+        return 2
+    if ratio >= 1.12:
+        return 3
+    if (
+        line.bold
+        and ratio >= 0.95
+        and len(line.plain) <= 80
+        and not line.plain.endswith((".", ",", ";"))
+    ):
+        return 4
+    return 0
+
+
+def _lines_to_blocks(lines: list[Line], body: float) -> list[Block]:
+    blocks: list[Block] = []
+    cur: Block | None = None
+    prev: Line | None = None
+    for ln in lines:
+        level = _heading_level(ln, body)
+        m = _LIST_RE.match(ln.plain)
+        gap = (ln.top - prev.bottom) if prev else 0
+        new_para = prev is None or gap > 0.5 * ln.size
+
+        if level:
+            same = (
+                cur
+                and cur.kind == "heading"
+                and cur.level == level
+                and abs(cur.size - ln.size) < 0.6
+                and not new_para
+            )
+            if same:
+                cur.lines.append(ln.plain)
+            else:
+                cur = Block(ln.top, "heading", "", level, [ln.plain], ln.size)
+                blocks.append(cur)
+        elif m:
+            body_text = re.sub(_LIST_RE, "", ln.plain, count=1)
+            prefix = (m.group(2).rstrip(".)") + ". ") if m.group(2) else "- "
+            cur = Block(ln.top, "list", prefix, 0, [body_text], ln.size)
+            blocks.append(cur)
+        elif cur is None or cur.kind == "heading" or new_para:
+            cur = Block(ln.top, "para", "", 0, [ln.text], ln.size)
+            blocks.append(cur)
+        else:
+            cur.lines.append(ln.text)
+        cur.bottom = ln.bottom
+        prev = ln
+    return blocks
+
+
+def _render_block(b: Block) -> str:
+    if b.kind == "heading":
+        return "#" * b.level + " " + join_hyphenated(b.lines)
+    if b.kind == "list":
+        return b.text + join_hyphenated(b.lines)
+    if b.kind == "para":
+        return join_hyphenated(b.lines)
+    return b.text
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\d+", "#", re.sub(r"\s+", " ", s.strip().lower()))
+
+
+def _repeated_margin_texts(pdf: pdfplumber.PDF) -> set[str]:
+    n = len(pdf.pages)
+    if n < 3:
+        return set()
+    counter: Counter = Counter()
+    for page in pdf.pages:
+        h = page.height
+        seen = set()
+        words = page.extract_words()
+        for ln in _words_to_lines(words):
+            if ln.top < h * 0.08 or ln.bottom > h * 0.92:
+                seen.add(_norm(ln.plain))
+        counter.update(seen)
+    return {t for t, c in counter.items() if t and c >= max(3, n * 0.5)}
+
+
+def _page_blocks(
+    page,
+    pdf_path: str,
+    idx: int,
+    body: float,
+    margins: set[str],
+    assets: Path | None,
+    ocr_mode: str,
+    lang: str,
+) -> list[Block]:
+    text_chars = sum(1 for c in page.chars if c["text"].strip())
+    if text_chars < _MIN_TEXT_CHARS and not page.images:
+        return []
+    if text_chars < _MIN_TEXT_CHARS:
+        if ocr_mode == "off" or not _ocr.available():
+            if ocr_mode == "on":
+                raise RuntimeError(
+                    "OCR pedido, mas Tesseract/pytesseract não estão disponíveis "
+                    "(brew install tesseract tesseract-lang; pip install 'pdf2md[ocr]')."
+                )
+            return []
+        txt = _ocr.ocr_page(pdf_path, idx, lang)
+        paras = [p.strip() for p in re.split(r"\n\s*\n", txt) if p.strip()]
+        return [Block(i, "raw", " ".join(p.split("\n"))) for i, p in enumerate(paras)]
+
+    blocks: list[Block] = []
+
+    # tabelas
+    table_boxes = []
+    try:
+        found = page.find_tables()
+    except (ValueError, TypeError, AttributeError):
+        found = []
+    for t in found:
+        md = _table_to_md(t.extract())
+        if md:
+            table_boxes.append(t.bbox)
+            blocks.append(Block(t.bbox[1], "table", md, bottom=t.bbox[3]))
+
+    def outside_tables(w):
+        cx, cy = (w["x0"] + w["x1"]) / 2, (w["top"] + w["bottom"]) / 2
+        return not any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in table_boxes)
+
+    words = [
+        w
+        for w in page.extract_words(extra_attrs=["size", "fontname"], keep_blank_chars=False)
+        if outside_tables(w)
+    ]
+    col_blocks: list[Block] = []
+    for col_words in _split_columns(words, page.width):
+        lines = []
+        for ln in _words_to_lines(col_words):
+            in_margin = ln.top < page.height * 0.08 or ln.bottom > page.height * 0.92
+            if in_margin and (_norm(ln.plain) in margins or _PAGE_NUM_RE.match(ln.plain.strip())):
+                continue
+            lines.append(ln)
+        col_blocks += _lines_to_blocks(lines, body)
+
+    # imagens
+    if assets is not None:
+        for k, img in enumerate(page.images):
+            w, h = img["x1"] - img["x0"], img["bottom"] - img["top"]
+            if w < 60 or h < 60:
+                continue
+            assets.mkdir(parents=True, exist_ok=True)
+            name = f"p{idx + 1:03d}_{k + 1}.png"
+            bbox = (
+                max(img["x0"], 0),
+                max(img["top"], 0),
+                min(img["x1"], page.width),
+                min(img["bottom"], page.height),
+            )
+            try:
+                page.crop(bbox).to_image(resolution=150).save(assets / name)
+            except (ValueError, OSError):
+                continue
+            blocks.append(Block(img["top"], "image", f"![imagem]({assets.name}/{name})"))
+
+    # ordem de leitura: colunas na ordem (esq→dir); tabelas/imagens por posição vertical
+    if len(blocks) == 0:
+        return col_blocks
+    flow = col_blocks
+    extras = sorted(blocks, key=lambda b: b.top)
+    result: list[Block] = []
+    for ex in extras:
+        while flow and flow[0].top < ex.top:
+            result.append(flow.pop(0))
+        result.append(ex)
+    return result + flow
+
+
+def convert_file(
+    path: str | Path,
+    *,
+    pages: list[int] | None = None,
+    ocr: str = "auto",
+    lang: str = "por+eng",
+    assets_dir: str | Path | None = None,
+) -> str:
+    """Converte um PDF em Markdown. `pages` usa índices 1-based. `ocr`: auto|on|off."""
+    path = str(path)
+    assets = Path(assets_dir) if assets_dir else None
+    out: list[str] = []
+    with pdfplumber.open(path) as pdf:
+        body = _body_size(pdf)
+        margins = _repeated_margin_texts(pdf)
+        wanted = [p - 1 for p in pages] if pages else range(len(pdf.pages))
+        for i in wanted:
+            if not 0 <= i < len(pdf.pages):
+                raise ValueError(f"Página {i + 1} fora do intervalo (1–{len(pdf.pages)}).")
+            for b in _page_blocks(pdf.pages[i], path, i, body, margins, assets, ocr, lang):
+                out.append(_render_block(b))
+    # junta itens de lista consecutivos sem linha em branco
+    text = "\n\n".join(s for s in out if s.strip())
+    text = re.sub(r"(\n- [^\n]*)\n\n(?=- )", r"\1\n", text)
+    text = re.sub(r"(\n\d+\. [^\n]*)\n\n(?=\d+\. )", r"\1\n", text)
+    text = re.sub(r"^(- [^\n]*)\n\n(?=- )", r"\1\n", text)
+    return finalize(text)
+
+
+convert = convert_file

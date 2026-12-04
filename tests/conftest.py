@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import pytest
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+
+def _page_chrome(c: canvas.Canvas, n: int) -> None:
+    c.setFont("Helvetica", 9)
+    c.drawString(72, 810, "Relatório Anual 2026")
+    c.drawString(280, 30, f"Página {n}")
+
+
+@pytest.fixture(scope="session")
+def sample_pdf(tmp_path_factory):
+    path = tmp_path_factory.mktemp("pdf") / "sample.pdf"
+    c = canvas.Canvas(str(path), pagesize=A4)
+    for n in range(1, 4):
+        _page_chrome(c, n)
+        c.setFont("Helvetica-Bold", 24)
+        c.drawString(72, 740, f"Título {n}")
+        c.setFont("Helvetica-Bold", 16)
+        c.drawString(72, 700, "Seção principal")
+        c.setFont("Helvetica", 11)
+        c.drawString(72, 670, "Este é um parágrafo com texto normal e uma palavra")
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(72 + 345, 670, "negrito.")
+        c.setFont("Helvetica", 11)
+        c.drawString(72, 655, "segunda linha do mesmo parágrafo com hifeniza-")
+        c.drawString(72, 640, "ção no fim.")
+        c.drawString(72, 600, "• primeiro item")
+        c.drawString(72, 585, "• segundo item")
+        c.drawString(72, 550, "1. passo um")
+        c.drawString(72, 535, "2. passo dois")
+        # tabela com grade
+        x0, y0, cw, rh = 72, 480, 120, 20
+        data = [["Nome", "Valor", "Status"], ["A", "10", "ok"], ["B", "20", "falha"]]
+        for r, row in enumerate(data):
+            for k, cell in enumerate(row):
+                c.rect(x0 + k * cw, y0 - r * rh, cw, rh)
+                c.drawString(x0 + k * cw + 5, y0 - r * rh + 6, cell)
+        c.showPage()
+    c.save()
+    return path
+
+
+@pytest.fixture(scope="session")
+def scanned_pdf(tmp_path_factory, sample_pdf):
+    """PDF só com imagem (sem camada de texto): renderiza a amostra e a cola como imagem."""
+    import pypdfium2 as pdfium
+
+    path = tmp_path_factory.mktemp("pdf") / "scan.pdf"
+    page = pdfium.PdfDocument(str(sample_pdf))[0]
+    img = page.render(scale=2.5).to_pil().convert("RGB")
+    img_path = path.with_suffix(".png")
+    img.save(img_path)
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.drawImage(str(img_path), 0, 0, width=A4[0], height=A4[1])
+    c.save()
+    return path
