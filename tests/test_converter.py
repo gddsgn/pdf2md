@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 
 from pdf2md import convert_file
@@ -52,15 +54,21 @@ def test_scanned_without_ocr_is_empty(scanned_pdf):
     assert convert_file(scanned_pdf, ocr="off").strip() == ""
 
 
+def plain(text: str) -> str:
+    """Sem acentos: o OCR varia entre versões do Tesseract (Título/Titulo)."""
+    nfd = unicodedata.normalize("NFD", text)
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+
+
 needs_ocr = pytest.mark.skipif(not ocr_mod.available(), reason="Tesseract não instalado")
 
 
 @needs_ocr
 def test_ocr_structure(scanned_pdf):
-    md = convert_file(scanned_pdf, ocr="on")
-    assert "# Título 1" in md
-    assert "## Seção principal" in md
-    assert "hifenização no fim." in md
+    md = plain(convert_file(scanned_pdf, ocr="on"))
+    assert "# Titulo 1" in md
+    assert "## Secao principal" in md
+    assert "hifenizacao no fim." in md
 
 
 @needs_ocr
@@ -79,9 +87,9 @@ def test_ocr_table(scanned_pdf):
 
 @needs_ocr
 def test_ocr_header_footer_removed(scanned_pdf):
-    md = convert_file(scanned_pdf, ocr="on")
-    assert "Relatório Anual" not in md
-    assert "Página" not in md
+    md = plain(convert_file(scanned_pdf, ocr="on"))
+    assert "Relatorio Anual" not in md
+    assert "Pagina" not in md
 
 
 def test_ocr_on_without_tesseract_errors(scanned_pdf, monkeypatch):
