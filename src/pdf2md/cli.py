@@ -35,7 +35,7 @@ def _convert_one(src: Path, dest: Path | None, args) -> None:
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(md, encoding="utf-8")
-        print(f"{src} → {dest}", file=sys.stderr)
+        print(f"{src} -> {dest}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-images", dest="images", action="store_false", help="não extrai imagens")
     p.add_argument("--version", action="version", version=f"pdf2md {__version__}")
     args = p.parse_args(argv)
+
+    # consoles do Windows (cp1252) não codificam todo o Unicode: saída sempre em UTF-8
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
     try:
         if args.input.is_dir():

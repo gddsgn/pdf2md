@@ -69,7 +69,7 @@ def test_cli_batch(sample_pdf, tmp_path):
     (folder / "a.pdf").write_bytes(sample_pdf.read_bytes())
     out = tmp_path / "out"
     assert main([str(folder), "-o", str(out), "--ocr", "off", "--no-images"]) == 0
-    assert (out / "a.md").read_text().startswith("# Título 1")
+    assert (out / "a.md").read_text(encoding="utf-8").startswith("# Título 1")
 
 
 def test_rotated_stamp_ignored(rotated_stamp_pdf):
