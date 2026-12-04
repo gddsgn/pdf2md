@@ -61,6 +61,12 @@ def _wrap(text: str, bold: bool, italic: bool) -> str:
     return text
 
 
+_ROMAN = r"(?:XL|X{1,3}(?:IX|IV|V?I{0,3})|IX|IV|V?I{1,3}|V)"
+_ROMAN_VALUES = {"I": 1, "V": 5, "X": 10, "L": 50}
+# marcador explícito: "I)", "I.", "(I)" ou "I -"; sem pontuação só vale com outra evidência
+_ROMAN_MARKED = re.compile(rf"^(?:\(({_ROMAN})\)|({_ROMAN})[.)]|({_ROMAN})\s+[-–—])\s+(?=\S)")
+_ROMAN_BARE = re.compile(rf"^({_ROMAN})\s+(?=[A-Za-zÀ-ú])")
+_ROMAN_LOOKAHEAD = 8  # linhas à frente para achar o item seguinte (II depois de I)
 _CID_BULLET = re.compile(r"\(cid:(?:127|8226|183|149)\)")
 
 
@@ -179,6 +185,48 @@ def _heading_level(line: Line, body: float, ocr_levels: list[float] | None = Non
     return 0
 
 
+def _roman_value(numeral: str) -> int:
+    total = 0
+    for ch, nxt in zip(numeral, numeral[1:] + " ", strict=False):
+        v = _ROMAN_VALUES[ch]
+        total += -v if _ROMAN_VALUES.get(nxt, 0) > v else v
+    return total
+
+
+_OCR_ROMAN_I = re.compile(r"^[Il|]{2,4}(?=\s+[A-ZÀ-Ú])")  # o OCR lê "III" como "lll" ou "Ill"
+
+
+def _roman_item(plain: str) -> tuple[int, str, str, bool] | None:
+    """Item de lista em romanos: (valor, numeral, texto sem o marcador, tinha pontuação)."""
+    fix = _OCR_ROMAN_I.match(plain)
+    if fix:
+        plain = "I" * fix.end() + plain[fix.end() :]
+    m = _ROMAN_MARKED.match(plain)
+    if m:
+        num = next(g for g in m.groups() if g)
+        return _roman_value(num), num, plain[m.end() :], True
+    m = _ROMAN_BARE.match(plain)
+    if m:
+        return _roman_value(m.group(1)), m.group(1), plain[m.end() :], False
+    return None
+
+
+def _roman_wanted(lines: list[Line], idx: int, item: tuple, prev: int | None) -> bool:
+    """Numeral sem pontuação ("I Texto") só é item se está em negrito, continua a lista
+    anterior (IV depois de III) ou o item seguinte (II, ou III se o OCR perdeu o II) aparece
+    logo adiante."""
+    value, rest = item[0], item[2]
+    if lines[idx].text.startswith("**") or prev == value - 1:
+        return True
+    if rest[:1].islower():  # "I think...": minúscula só vale com evidência forte
+        return False
+    for nxt in lines[idx + 1 : idx + 1 + _ROMAN_LOOKAHEAD]:
+        found = _roman_item(nxt.plain)
+        if found and value < found[0] <= value + 3:  # tolera item que o OCR não leu
+            return True
+    return False
+
+
 def _lines_to_blocks(
     lines: list[Line],
     body: float,
@@ -188,12 +236,20 @@ def _lines_to_blocks(
     blocks: list[Block] = []
     cur: Block | None = None
     prev: Line | None = None
-    for ln in lines:
+    roman: int | None = None  # último item romano aberto (para continuar a sequência)
+    for idx, ln in enumerate(lines):
         level = _heading_level(ln, body, ocr_levels)
         m = _LIST_RE.match(ln.plain)
+        item = None if level else _roman_item(ln.plain)
+        if item and not item[3] and not _roman_wanted(lines, idx, item, roman):
+            item = None
+        if item:
+            m = None
         gap = (ln.top - prev.bottom) if prev else 0
         new_para = prev is None or gap > para_gap * ln.size
 
+        if level or m:
+            roman = None
         if level:
             same = (
                 cur
@@ -207,6 +263,11 @@ def _lines_to_blocks(
             else:
                 cur = Block(ln.top, "heading", "", level, [ln.plain], ln.size)
                 blocks.append(cur)
+        elif item:
+            value, numeral, rest, _ = item
+            roman = value
+            cur = Block(ln.top, "list", f"- {numeral}. ", 0, [rest], ln.size)
+            blocks.append(cur)
         elif m:
             body_text = re.sub(_LIST_RE, "", ln.plain, count=1)
             if m.group(2):

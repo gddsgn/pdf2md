@@ -5,7 +5,7 @@ Conversor de **PDF para Markdown** em Python, via linha de comando ou API. Funci
 ## O que converte
 
 - Títulos (níveis 1–4, pelo tamanho e peso da fonte), parágrafos, **negrito** e *itálico*
-- Listas com marcadores e numeradas
+- Listas com marcadores, numeradas, com alíneas (`a)`) e em algarismos romanos (`I`, `II`, `III`...), estas saindo como `- I. texto`
 - Tabelas, como tabelas Markdown
 - Duas colunas, na ordem certa de leitura
 - Imagens, extraídas para uma pasta `<nome>_assets/`
@@ -144,6 +144,7 @@ md = convert_file("relatorio.pdf", report=report)
 
 O OCR reconstrói a estrutura a partir da posição das palavras, então tem limites que o texto normal não tem:
 
+- **Algarismos romanos:** `I`, `II`, `III`... viram lista quando têm pontuação (`I)`, `I.`, `I -`), estão em negrito ou fazem parte de uma sequência. No OCR o numeral às vezes não é lido (`II` some com frequência), e esse item sai como parágrafo, sem inventar o número que faltou.
 - **Acentos:** o Tesseract às vezes lê `ç`, `ã` e `é` como `c`, `a` e `e`, principalmente em scans de baixa resolução. Confira nomes e valores importantes.
 - **Títulos:** a hierarquia (`#`, `##`, `###`) vem dos tamanhos de linha que aparecem no documento. Não há negrito no OCR, então o nível 4 não existe.
 - **Tabelas:** só tabelas simples, com 3 ou mais linhas alinhadas em colunas, são reconstruídas. O símbolo de moeda lido acima do número (`R$` em linha própria) é colado ao valor e o cabeçalho quebrado em várias linhas é montado por coluna. Células com várias linhas de texto continuam saindo como texto corrido. As linhas de grade são apagadas da imagem antes do OCR.

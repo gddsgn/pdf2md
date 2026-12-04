@@ -142,3 +142,32 @@ def scanned_cost_table_pdf(tmp_path_factory):
     c.showPage()
     c.save()
     return path
+
+
+@pytest.fixture(scope="session")
+def roman_pdf(tmp_path_factory):
+    """Itens em romanos: negrito sem pontuação, "IV)" e frase comum que começa com "I"."""
+    path = tmp_path_factory.mktemp("pdf") / "roman.pdf"
+    c = canvas.Canvas(str(path), pagesize=A4)
+    y = 780
+    c.setFont("Helvetica", 11)
+    c.drawString(72, y, "A rescisão poderá ocorrer nas seguintes hipóteses:")
+    y -= 24
+    for numeral, text in (
+        ("I", "Não cumprimento de cláusulas contratuais;"),
+        ("II", "Cumprimento irregular das especificações;"),
+        ("III", "Atraso injustificado no início do serviço;"),
+        ("IV", "Paralisação do serviço sem justa causa."),
+    ):
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(72, y, numeral)
+        c.setFont("Helvetica", 11)
+        c.drawString(100, y, text)
+        y -= 20
+    y -= 10
+    c.drawString(72, y, "V) Item com parêntese depois da lista anterior;")
+    y -= 36
+    c.drawString(72, y, "I think this sentence is plain English and not a list item at all.")
+    c.showPage()
+    c.save()
+    return path

@@ -282,3 +282,25 @@ def test_cli_report_file(sample_pdf, tmp_path):
     doc = json.loads(rep.read_text(encoding="utf-8"))
     (f,) = doc["files"]
     assert f["file"].endswith("a.pdf") and len(f["pages"]) == 3
+
+
+def test_roman_numeral_items_become_list(roman_pdf):
+    md = convert_file(roman_pdf, ocr="off")
+    assert "- I. Não cumprimento de cláusulas contratuais;" in md
+    assert "- II. Cumprimento irregular das especificações;" in md
+    assert "- III. Atraso" in md and "- IV. Paralisação" in md
+    assert "- V. Item com parêntese" in md
+    # lista contínua: sem linha em branco entre os itens
+    assert "contratuais;\n- II." in md
+
+
+def test_plain_sentence_starting_with_i_is_not_a_list(roman_pdf):
+    md = convert_file(roman_pdf, ocr="off")
+    assert "\nI think this sentence" in "\n" + md
+    assert "- I. think" not in md
+
+
+def test_roman_value():
+    from pdf2md.converter import _roman_value
+
+    assert [_roman_value(n) for n in ("I", "IV", "IX", "XIII", "XL")] == [1, 4, 9, 13, 40]
