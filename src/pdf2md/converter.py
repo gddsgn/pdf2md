@@ -190,7 +190,12 @@ def _lines_to_blocks(lines: list[Line], body: float) -> list[Block]:
                 blocks.append(cur)
         elif m:
             body_text = re.sub(_LIST_RE, "", ln.plain, count=1)
-            prefix = (m.group(2).rstrip(".)") + ". ") if m.group(2) else "- "
+            if m.group(2):
+                prefix = m.group(2).rstrip(".)") + ". "
+            elif m.group(3):
+                prefix = f"- {m.group(3)} "  # alínea: mantém "a)" dentro do item
+            else:
+                prefix = "- "
             cur = Block(ln.top, "list", prefix, 0, [body_text], ln.size)
             blocks.append(cur)
         elif cur is None or cur.kind == "heading" or new_para:

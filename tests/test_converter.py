@@ -76,3 +76,20 @@ def test_rotated_stamp_ignored(rotated_stamp_pdf):
     md = convert_file(rotated_stamp_pdf, ocr="off")
     assert "CARIMBO" not in md and "assinado" not in md
     assert "Linha 0 do corpo" in md
+
+
+def test_lettered_items_keep_marker(tmp_path):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    path = tmp_path / "alineas.pdf"
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.setFont("Helvetica", 11)
+    c.drawString(72, 700, "A rescisão poderá ocorrer:")
+    c.drawString(72, 685, "a) Administrativamente, por ato unilateral;")
+    c.drawString(72, 670, "b) Amigavelmente, mediante aviso prévio.")
+    c.showPage()
+    c.save()
+    md = convert_file(path, ocr="off")
+    assert "- a) Administrativamente" in md
+    assert "- b) Amigavelmente" in md
