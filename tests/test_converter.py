@@ -304,3 +304,18 @@ def test_roman_value():
     from pdf2md.converter import _roman_value
 
     assert [_roman_value(n) for n in ("I", "IV", "IX", "XIII", "XL")] == [1, 4, 9, 13, 40]
+
+
+@needs_ocr
+def test_ocr_bold_heading_and_inline_bold(scanned_bold_pdf):
+    md = convert_file(scanned_bold_pdf, ocr="on")
+    assert "#### PAGAMENTO" in md
+    assert "**CLAUSULA QUINTA** O pagamento" in md
+    # o texto comum não pode virar negrito
+    assert "**O pagamento" not in md and "relatório de serviços prestados.**" not in md
+
+
+def test_mark_bold_needs_enough_text():
+    line = ocr_mod.OcrLine(0, 10, 0, 100, 10, [(0, 50, "Titulo")], [9.0])
+    ocr_mod.mark_bold([ocr_mod.OcrPage(600, 800, [line])])
+    assert line.bold is False  # poucas palavras medidas: não dá para saber o que é comum

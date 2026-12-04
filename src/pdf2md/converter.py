@@ -168,6 +168,8 @@ def _heading_level(line: Line, body: float, ocr_levels: list[float] | None = Non
         for i, floor in enumerate(ocr_levels[:3]):
             if line.size >= floor:
                 return i + 1
+        if line.bold and len(line.plain) <= 80 and not line.plain.endswith((".", ",", ";")):
+            return 4  # sem tamanho de título: linha curta em negrito
         return 0
     if ratio >= 1.6:
         return 1
@@ -333,8 +335,25 @@ def _ocr_to_line(ln: _ocr.OcrLine) -> Line:
     words = [w[2] for w in ln.words]
     if len(words) > 1 and words[0] in _OCR_BULLETS:
         words[0] = "•"
-    text = " ".join(words)
-    return Line(ln.top, ln.bottom, ln.x0, ln.size, False, text, text)
+    plain = " ".join(words)
+    text = plain
+    if ln.bold:
+        text = f"**{plain}**"
+    elif any(ln.bold_words) and len(ln.bold_words) == len(words):
+        parts: list[str] = []
+        run: list[str] = []
+        for w, b in zip(words, ln.bold_words, strict=True):
+            if b:
+                run.append(w)
+                continue
+            if run:
+                parts.append(f"**{' '.join(run)}**")
+                run = []
+            parts.append(w)
+        if run:
+            parts.append(f"**{' '.join(run)}**")
+        text = " ".join(parts)
+    return Line(ln.top, ln.bottom, ln.x0, ln.size, ln.bold, text, plain)
 
 
 def _ocr_blocks(page: _ocr.OcrPage, body: float, margins, levels: list[float]) -> list[Block]:
@@ -544,6 +563,7 @@ def convert_file(
             scanned = []
         for i in scanned:
             ocr_pages[i] = _ocr.read_page(path, i, lang)
+        _ocr.mark_bold(list(ocr_pages.values()))
         ocr_body = _ocr.body_size(list(ocr_pages.values()))
         ocr_margins = _ocr_margin_texts(list(ocr_pages.values()))
         ocr_levels = _ocr_heading_levels(list(ocr_pages.values()), ocr_body)

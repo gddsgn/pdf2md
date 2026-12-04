@@ -29,6 +29,9 @@ class OcrLine:
     x1: float
     size: float  # altura típica das palavras (percentil 75), em pontos
     words: list[tuple[float, float, str]] = field(default_factory=list)  # x0, x1, texto
+    strokes: list[float | None] = field(default_factory=list)  # espessura do traço por palavra
+    bold: bool = False  # linha inteira em negrito (preenchido por mark_bold)
+    bold_words: list[bool] = field(default_factory=list)  # palavras em negrito
 
     @property
     def text(self) -> str:
@@ -56,6 +59,40 @@ def available() -> bool:
 
 _LINE_MIN_PX = int(DPI * 0.4)  # traço escuro contínuo de 10 mm ou mais é tratado como linha
 _MAX_DARK_FRACTION = 0.35  # páginas quase pretas (fotos, fundo escuro) ficam como estão
+
+
+_BOLD_LINE_RATIO = 1.2  # traço ≥ 20% mais grosso que o do texto comum: linha em negrito
+_BOLD_WORD_RATIO = 1.5  # bem mais rígido no meio da linha: evita falso negrito
+_STROKE_MIN_CHARS = 3  # palavras curtas ("de", "I", "§") não dão medida confiável
+_STROKE_ERODE = 6
+
+
+def stroke_depth(box) -> float | None:
+    """Espessura média do traço da palavra, relativa à altura (maior = mais negrito).
+
+    Erosões sucessivas da tinta: quanto mais grosso o traço, mais passos ele sobrevive.
+    """
+    import numpy as np
+
+    ink = int(box.sum())
+    height = box.shape[0]
+    if ink == 0 or height < 4:
+        return None
+    cur = box.copy()
+    total = 0
+    for _ in range(_STROKE_ERODE):
+        eroded = cur.copy()
+        eroded[1:] &= cur[:-1]
+        eroded[:-1] &= cur[1:]
+        eroded[:, 1:] &= cur[:, :-1]
+        eroded[:, :-1] &= cur[:, 1:]
+        eroded[0] = eroded[-1] = False
+        eroded[:, 0] = eroded[:, -1] = False
+        cur = eroded
+        total += int(np.count_nonzero(cur))
+        if not cur.any():
+            break
+    return total / ink / height * 100
 
 
 def _runs(mask_1d):
@@ -105,9 +142,12 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
     finally:
         pdf.close()
     image = remove_rules(image)
+    import numpy as np
+
+    dark = np.array(image.convert("L")) < 150
     data = pytesseract.image_to_data(image, lang=lang, output_type=pytesseract.Output.DICT)
 
-    groups: dict[tuple, list[tuple[float, float, float, float, str]]] = {}
+    groups: dict[tuple, list[tuple[float, float, float, float, str, float | None]]] = {}
     confs: list[float] = []
     suspects: list[tuple[str, float]] = []
     discarded = 0
@@ -130,7 +170,11 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
         width, height = data["width"][i] / scale, data["height"][i] / scale
         if len(text) >= 3 and height > _ROTATED_RATIO * width:
             continue  # texto girado (carimbo de assinatura na margem): caixa estreita e alta
-        groups.setdefault(key, []).append((left, left + width, top, top + height, text))
+        stroke = None
+        if sum(ch.isalnum() for ch in text) >= _STROKE_MIN_CHARS:
+            x, y = data["left"][i], data["top"][i]
+            stroke = stroke_depth(dark[y : y + data["height"][i], x : x + data["width"][i]])
+        groups.setdefault(key, []).append((left, left + width, top, top + height, text, stroke))
 
     lines = []
     for ws in groups.values():  # ordem de leitura do próprio Tesseract (blocos/colunas)
@@ -147,6 +191,7 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
                 x1=max(w[1] for w in ws),
                 size=_line_size(ws),
                 words=[(w[0], w[1], w[4]) for w in ws],
+                strokes=[w[5] for w in ws],
             )
         )
     return OcrPage(
@@ -190,6 +235,7 @@ def _attach_currency(lines: list[OcrLine]) -> list[OcrLine]:
             ln.top = min(ln.top, sym.top)
             ln.bottom = max(ln.bottom, sym.bottom)
         sym.words = left
+        sym.strokes = [None] * len(left)
     return [ln for ln in lines if ln.words]
 
 
@@ -362,4 +408,47 @@ def split_tables(lines: list[OcrLine]) -> list[tuple[str, object]]:
             buf.append(ln)
     if buf:
         out.append(("lines", buf))
+    return out
+
+
+def mark_bold(pages: list[OcrPage]) -> None:
+    """Marca negrito comparando a espessura do traço de cada palavra com a mediana do documento.
+
+    O Tesseract não informa negrito. Uma linha é negrito se quase todas as palavras medidas
+    passam do limite; no meio da linha só valem sequências de 2+ palavras bem mais grossas.
+    """
+    values = [v for p in pages for ln in p.lines for v in ln.strokes if v is not None]
+    if len(values) < 20:  # pouco texto para saber o que é "comum"
+        return
+    median = statistics.median(values)
+    for page in pages:
+        for ln in page.lines:
+            ratios = [None if v is None else v / median for v in ln.strokes]
+            measured = [r for r in ratios if r is not None]
+            if not measured:
+                continue
+            ln.bold = len(measured) >= 1 and (
+                sum(r >= _BOLD_LINE_RATIO for r in measured) / len(measured) >= 0.7
+            )
+            flags = [r is not None and r >= _BOLD_WORD_RATIO for r in ratios]
+            ln.bold_words = _runs_of_two(flags, ratios)
+
+
+def _runs_of_two(flags: list[bool], ratios: list[float | None]) -> list[bool]:
+    """Mantém só sequências de 2+ palavras marcadas; palavras curtas sem medida entre duas
+    marcadas entram na sequência."""
+    out = [False] * len(flags)
+    i = 0
+    while i < len(flags):
+        if not flags[i]:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(flags) and (
+            flags[j] or (ratios[j] is None and j + 1 < len(flags) and flags[j + 1])
+        ):
+            j += 1
+        if sum(flags[i:j]) >= 2:
+            out[i:j] = [True] * (j - i)
+        i = j
     return out

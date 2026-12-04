@@ -171,3 +171,40 @@ def roman_pdf(tmp_path_factory):
     c.showPage()
     c.save()
     return path
+
+
+@pytest.fixture(scope="session")
+def scanned_bold_pdf(tmp_path_factory):
+    """Escaneado com um título curto em negrito e um destaque em negrito no início do texto."""
+    import pypdfium2 as pdfium
+
+    folder = tmp_path_factory.mktemp("pdf")
+    src = folder / "bold.pdf"
+    c = canvas.Canvas(str(src), pagesize=A4)
+    y = 780
+    body = [
+        "O pagamento será realizado em parcelas mensais, conforme as condições abaixo,",
+        "mediante apresentação da nota fiscal e do relatório de serviços prestados.",
+    ]
+    for block in range(3):
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(72, y, "PAGAMENTO" if block == 0 else f"ROTINAS DE EXECUCAO {block}")
+        y -= 22
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(72, y, "CLAUSULA QUINTA")
+        c.setFont("Helvetica", 11)
+        c.drawString(190, y, body[0])
+        for line in body[1:] + body * 3:
+            y -= 15
+            c.drawString(72, y, line)
+        y -= 34
+    c.showPage()
+    c.save()
+    path = folder / "bold_scan.pdf"
+    png = folder / "bold.png"
+    pdfium.PdfDocument(str(src))[0].render(scale=3).to_pil().convert("RGB").save(png)
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.drawImage(str(png), 0, 0, width=A4[0], height=A4[1])
+    c.showPage()
+    c.save()
+    return path
