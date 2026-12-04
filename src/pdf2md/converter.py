@@ -12,6 +12,7 @@ from pathlib import Path
 import pdfplumber
 
 from . import ocr as _ocr
+from . import validate as _validate
 from .postprocess import finalize, join_hyphenated
 
 _LIST_RE = re.compile(r"^(?:([•●▪◦·\-–—*])|(\d{1,3}[.)])|([a-zA-Z][.)]))\s+")
@@ -418,6 +419,29 @@ def _page_blocks(
     return result + flow
 
 
+_REVIEW_CONF = 85  # média de confiança abaixo disso pede revisão da página inteira
+
+
+def _page_report(number: int, ocr_page: _ocr.OcrPage | None, text: str) -> dict:
+    issues = _validate.check(text)
+    entry: dict = {"page": number, "method": "ocr" if ocr_page else "text"}
+    review = bool(issues)
+    if ocr_page is not None:
+        entry["mean_confidence"] = ocr_page.mean_conf
+        entry["discarded_words"] = ocr_page.discarded
+        entry["low_confidence_words"] = [
+            {"text": t, "confidence": c} for t, c in ocr_page.suspects[:50]
+        ]
+        review = (
+            review
+            or (ocr_page.mean_conf or 0) < _REVIEW_CONF
+            or ocr_page.discarded > 0.05 * (ocr_page.words + ocr_page.discarded)
+        )
+    entry["issues"] = issues
+    entry["needs_review"] = review
+    return entry
+
+
 def convert_file(
     path: str | Path,
     *,
@@ -425,8 +449,13 @@ def convert_file(
     ocr: str = "auto",
     lang: str = "por+eng",
     assets_dir: str | Path | None = None,
+    report: list | None = None,
 ) -> str:
-    """Converte um PDF em Markdown. `pages` usa índices 1-based. `ocr`: auto|on|off."""
+    """Converte um PDF em Markdown. `pages` usa índices 1-based. `ocr`: auto|on|off.
+
+    Se `report` for uma lista, recebe um dict por página com o método (texto ou OCR), a
+    confiança do OCR, palavras duvidosas e campos suspeitos (CNPJ, CPF, datas, valores).
+    """
     path = str(path)
     assets = Path(assets_dir) if assets_dir else None
     out: list[str] = []
@@ -459,6 +488,7 @@ def convert_file(
         ocr_levels = _ocr_heading_levels(list(ocr_pages.values()), ocr_body)
 
         for i in wanted:
+            page_out: list[str] = []
             for b in _page_blocks(
                 pdf.pages[i],
                 i,
@@ -470,7 +500,10 @@ def convert_file(
                 ocr_margins,
                 ocr_levels,
             ):
-                out.append(_render_block(b))
+                page_out.append(_render_block(b))
+            out.extend(page_out)
+            if report is not None:
+                report.append(_page_report(i + 1, ocr_pages.get(i), "\n\n".join(page_out)))
     # junta itens de lista consecutivos sem linha em branco
     text = "\n\n".join(s for s in out if s.strip())
     text = re.sub(r"(\n- [^\n]*)\n\n(?=- )", r"\1\n", text)

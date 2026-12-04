@@ -239,3 +239,46 @@ def test_cli_leaves_source_pdf_untouched(sample_pdf, tmp_path):
     before = (folder / "a.pdf").read_bytes()
     assert main([str(folder), "--ocr", "off", "--no-images"]) == 0
     assert (folder / "a.pdf").read_bytes() == before
+
+
+def test_validate_cnpj_cpf():
+    from pdf2md import validate
+
+    assert validate.valid_cnpj("00.000.000/0001-91")  # Banco do Brasil (documento público)
+    assert not validate.valid_cnpj("00.000.000/0001-92")
+    assert validate.valid_cpf("529.982.247-25")
+    assert not validate.valid_cpf("529.982.247-26")
+    assert not validate.valid_cpf("111.111.111-11")
+
+
+def test_validate_flags_only_bad_fields():
+    from pdf2md import validate
+
+    ok = "CNPJ 00.000.000/0001-91, em 31/03/2022, no valor de R$ 28.572.022,08, R$ 76,65 e R$ 4,8 milhões."
+    assert validate.check(ok) == []
+    bad = "CNPJ 00.000.000/0001-92, em 31/02/2022, valor R$ 25.754.40 e R$ 1.23,45."
+    assert [i["kind"] for i in validate.check(bad)] == ["cnpj", "data", "valor", "valor"]
+
+
+def test_report_for_text_pdf(sample_pdf):
+    report: list = []
+    convert_file(sample_pdf, ocr="off", report=report)
+    assert [r["page"] for r in report] == [1, 2, 3]
+    assert all(r["method"] == "text" and r["needs_review"] is False for r in report)
+
+
+@needs_ocr
+def test_report_for_ocr_pdf(scanned_pdf):
+    report: list = []
+    convert_file(scanned_pdf, ocr="on", report=report)
+    assert all(r["method"] == "ocr" for r in report)
+    assert all(0 < r["mean_confidence"] <= 100 for r in report)
+
+
+def test_cli_report_file(sample_pdf, tmp_path):
+    folder = _folder_with(tmp_path, sample_pdf, "a.pdf")
+    rep = tmp_path / "r.json"
+    assert main([str(folder), "--ocr", "off", "--no-images", "--report", str(rep)]) == 0
+    doc = json.loads(rep.read_text(encoding="utf-8"))
+    (f,) = doc["files"]
+    assert f["file"].endswith("a.pdf") and len(f["pages"]) == 3

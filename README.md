@@ -115,12 +115,29 @@ pdf2md pasta/ -o saida/ --manifest saida/processados.json --failures saida/falha
 
 Códigos de saída: `0` ok, `1` nada a converter, `2` erro de uso ou de arquivo único, `3` houve falhas no lote.
 
+### Relatório de revisão
+
+```bash
+pdf2md pasta/ -o saida/ --report saida/revisao.json
+```
+
+Grava um JSON com, por página: o método (`text` ou `ocr`), `needs_review` e, no OCR, a confiança média do Tesseract (`mean_confidence`), as palavras descartadas e as de leitura duvidosa (`low_confidence_words`). Em qualquer página, também confere campos que o OCR costuma errar e lista os que não passam em `issues`:
+
+- **CNPJ e CPF:** dígitos verificadores.
+- **Datas** `dd/mm/aaaa` ou `dd.mm.aaaa`: dia e mês existentes.
+- **Valores em reais:** separadores de milhar e de centavos (`R$ 25.754.40` é apontado).
+
+O relatório não corrige nada, só indica onde olhar. Uma página fica com `needs_review` se tiver campo suspeito, confiança média abaixo de 85 ou muitas palavras descartadas. Um CNPJ inválido pode ser erro de leitura ou erro do próprio documento. A confiança do Tesseract não é garantia de acerto: nomes, datas e valores continuam pedindo conferência humana.
+
 ### API Python
 
 ```python
 from pdf2md import convert_file
 
 md = convert_file("relatorio.pdf", pages=[1, 2], ocr="auto", assets_dir="assets")
+
+report = []  # opcional: recebe um dict por página, como no --report
+md = convert_file("relatorio.pdf", report=report)
 ```
 
 ## Limites do OCR

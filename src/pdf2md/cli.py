@@ -82,7 +82,7 @@ def _log_failure(path: Path | None, src: Path, error: Exception) -> None:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def _convert_one(src: Path, dest: Path | None, args, manifest: dict) -> str:
+def _convert_one(src: Path, dest: Path | None, args, manifest: dict, reports: list) -> str:
     """Converte um PDF. Retorna "done" ou "skipped"."""
     digest = key = None
     if dest is not None:
@@ -109,13 +109,19 @@ def _convert_one(src: Path, dest: Path | None, args, manifest: dict) -> str:
     assets = None
     if args.images and dest is not None:
         assets = dest.with_suffix("").parent / f"{dest.stem}_assets"
+    pages_report: list = []
     md = convert_file(
         src,
         pages=_parse_pages(args.pages) if args.pages else None,
         ocr=args.ocr,
         lang=args.lang,
         assets_dir=assets,
+        report=pages_report,
     )
+    if args.report:
+        reports.append(
+            {"file": str(src), "output": str(dest) if dest else None, "pages": pages_report}
+        )
     if dest is None:
         sys.stdout.write(md)
         return "done"
@@ -156,6 +162,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--failures", type=Path, help="arquivo .jsonl que recebe uma linha por PDF que falhou"
     )
+    p.add_argument(
+        "--report",
+        type=Path,
+        help="JSON com a confiança do OCR e campos suspeitos (CNPJ, CPF, datas, valores) por página",
+    )
     p.add_argument("--version", action="version", version=f"pdf2md {__version__}")
     args = p.parse_args(argv)
 
@@ -169,6 +180,23 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         print(f"Erro: {e}", file=sys.stderr)
         return 2
+    reports: list = []
+    try:
+        return _run(args, manifest, reports)
+    finally:
+        _finish_report(args, reports)
+
+
+def _finish_report(args, reports: list) -> None:
+    if not args.report or not reports:
+        return
+    review = [(r["file"], p["page"]) for r in reports for p in r["pages"] if p["needs_review"]]
+    doc = {"version": __version__, "files": reports}
+    _save_manifest(args.report, doc)
+    print(f"relatório: {args.report} ({len(review)} página(s) para revisar)", file=sys.stderr)
+
+
+def _run(args, manifest: dict, reports: list) -> int:
     if args.input.is_dir():
         out_dir = args.output or args.input
         pdfs = sorted(args.input.glob("*.pdf"))
@@ -178,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         counts = {"done": 0, "skipped": 0, "failed": 0}
         for pdf in pdfs:  # uma falha não interrompe o lote
             try:
-                counts[_convert_one(pdf, out_dir / f"{pdf.stem}.md", args, manifest)] += 1
+                counts[_convert_one(pdf, out_dir / f"{pdf.stem}.md", args, manifest, reports)] += 1
             except Exception as e:  # noqa: BLE001 - qualquer erro vai para a fila de falhas
                 _log_failure(args.failures, pdf, e)
                 counts["failed"] += 1
@@ -193,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     dest = None if args.stdout else (args.output or args.input.with_suffix(".md"))
     try:
-        _convert_one(args.input, dest, args, manifest)
+        _convert_one(args.input, dest, args, manifest, reports)
     except Exception as e:  # noqa: BLE001
         _log_failure(args.failures, args.input, e)
         return 2

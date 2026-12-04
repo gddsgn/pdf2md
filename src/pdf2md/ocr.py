@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 DPI = 300
 MIN_CONF = 30  # descarta palavras que o Tesseract mal reconheceu
+SUSPECT_CONF = 70  # palavras mantidas, mas com leitura duvidosa, entram no relatório
 _MAX_CELL_WORDS = 6  # células de tabela são curtas; prosa em colunas não vira tabela
 _MIN_TABLE_ROWS = 3
 _ROTATED_RATIO = 1.5
@@ -39,6 +40,10 @@ class OcrPage:
     width: float
     height: float
     lines: list[OcrLine]
+    mean_conf: float | None = None  # média das confianças das palavras mantidas (0-100)
+    words: int = 0  # palavras mantidas
+    discarded: int = 0  # palavras descartadas por confiança abaixo de MIN_CONF
+    suspects: list[tuple[str, float]] = field(default_factory=list)  # (palavra, confiança)
 
 
 def available() -> bool:
@@ -103,6 +108,9 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
     data = pytesseract.image_to_data(image, lang=lang, output_type=pytesseract.Output.DICT)
 
     groups: dict[tuple, list[tuple[float, float, float, float, str]]] = {}
+    confs: list[float] = []
+    suspects: list[tuple[str, float]] = []
+    discarded = 0
     for i, raw in enumerate(data["text"]):
         text = (raw or "").strip()
         if not text:
@@ -112,7 +120,11 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
         except (TypeError, ValueError):
             conf = -1.0
         if conf < MIN_CONF:
+            discarded += 1
             continue
+        confs.append(conf)
+        if conf < SUSPECT_CONF and any(ch.isalnum() for ch in text):
+            suspects.append((text, conf))
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         left, top = data["left"][i] / scale, data["top"][i] / scale
         width, height = data["width"][i] / scale, data["height"][i] / scale
@@ -137,7 +149,15 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
                 words=[(w[0], w[1], w[4]) for w in ws],
             )
         )
-    return OcrPage(image.width / scale, image.height / scale, _attach_currency(lines))
+    return OcrPage(
+        image.width / scale,
+        image.height / scale,
+        _attach_currency(lines),
+        mean_conf=round(statistics.fmean(confs), 1) if confs else None,
+        words=len(confs),
+        discarded=discarded,
+        suspects=suspects,
+    )
 
 
 def _attach_currency(lines: list[OcrLine]) -> list[OcrLine]:
