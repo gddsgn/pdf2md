@@ -2,13 +2,13 @@
 
 ## Reportar uma vulnerabilidade
 
-Use **Security → Report a vulnerability** neste repositório (aviso privado). Não abra issue pública com detalhes de exploração.
+Este repositório é privado. Reporte diretamente ao dono (Gilmar Dias) e não abra issue com detalhes de exploração.
 
 ## Ao converter PDFs de terceiros
 
 PDFs são entrada não confiável. O `pdf2md` não executa JavaScript nem comandos do PDF e não faz chamadas de rede, mas os parsers (`pdfminer.six`, `pdfplumber`, `pypdfium2`) podem consumir muita memória ou CPU com arquivos malformados. Para arquivos de origem desconhecida, rode com limite de memória e tempo (container ou `ulimit`) e mantenha as dependências atualizadas.
 
-PDFs **criptografados** dependem do pacote `cryptography`. O CI roda `pip-audit` a cada push e o Dependabot propõe atualizações.
+PDFs **criptografados** dependem do pacote `cryptography`, que o projeto exige em versão sem CVEs conhecidas (>=50.0.2) em todas as plataformas com wheel. No macOS Intel, onde não há wheels recentes, a versão fica a critério do ambiente; os CVEs conhecidos (verificação X.509 e PKCS7) não são usados pelo `pdf2md`. O CI roda `pip-audit` a cada push e o Dependabot propõe atualizações.
 
 ## Dados sensíveis
 

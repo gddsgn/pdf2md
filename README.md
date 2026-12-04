@@ -14,6 +14,8 @@ Conversor de **PDF para Markdown** em Python, via linha de comando ou API. Funci
 
 ## Instalação
 
+O repositório é privado: use `gh auth login` (ou um token) para instalar por `git+https`, ou clone e rode `pip install -e .`.
+
 ```bash
 pip install git+https://github.com/gddsgn/pdf2md.git          # só PDFs com texto
 pip install "pdf2md[ocr] @ git+https://github.com/gddsgn/pdf2md.git"  # + OCR

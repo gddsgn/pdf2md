@@ -11,7 +11,13 @@ requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "Gilmar Dias" }]
 keywords = ["pdf", "markdown", "converter", "ocr"]
-dependencies = ["pdfplumber>=0.11", "pypdfium2>=4"]
+dependencies = [
+  "pdfplumber>=0.11",
+  "pypdfium2>=4",
+  # dependência transitiva (pdfminer.six): exige a versão sem CVEs onde há wheel;
+  # macOS Intel não tem wheels >=49, então fica de fora para não exigir compilar Rust/OpenSSL.
+  "cryptography>=50.0.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
 
 [project.optional-dependencies]
 ocr = ["pytesseract>=0.3"]
