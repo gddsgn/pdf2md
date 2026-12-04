@@ -96,3 +96,49 @@ def scanned_stamp_pdf(tmp_path_factory, rotated_stamp_pdf):
     c.drawImage(str(png), 0, 0, width=A4[0], height=A4[1])
     c.save()
     return path
+
+
+@pytest.fixture(scope="session")
+def scanned_cost_table_pdf(tmp_path_factory):
+    """Tabela de custos escaneada: cabeçalho em 2 linhas e `R$` acima de cada valor."""
+    import pypdfium2 as pdfium
+
+    folder = tmp_path_factory.mktemp("pdf")
+    src = folder / "cost.pdf"
+    c = canvas.Canvas(str(src), pagesize=A4)
+    c.setFont("Helvetica-Bold", 16)
+    c.drawString(72, 780, "DEMONSTRATIVO DE CUSTOS")
+    cols = (72, 250, 360, 460)
+    c.setFont("Helvetica", 9)
+    for x, top, bottom in zip(
+        cols,
+        ("Perfil", "Quantidade", "Custo hora", "Custo total"),
+        ("", "de Horas", "por perfil", "mensal"),
+        strict=True,
+    ):
+        c.drawString(x, 735, top)
+        if bottom:
+            c.drawString(x, 723, bottom)
+    rows = (
+        ("Analista Pleno", "336", "76,65", "25.754,40"),
+        ("Analista Senior", "504", "114,87", "57.894,48"),
+        ("Designer Pleno", "168", "82,11", "13.794,48"),
+        ("Designer Senior", "168", "114,87", "19.298,16"),
+    )
+    for i, (name, qty, hour, total) in enumerate(rows):
+        y = 680 - i * 40
+        c.drawString(cols[0], y - 6, name)
+        c.drawString(cols[1], y - 6, qty)
+        for x, val in ((cols[2], hour), (cols[3], total)):
+            c.drawString(x, y + 6, "R$")  # símbolo acima do número, como no contrato
+            c.drawString(x, y - 6, val)
+    c.showPage()
+    c.save()
+    path = folder / "cost_scan.pdf"
+    png = folder / "cost.png"
+    pdfium.PdfDocument(str(src))[0].render(scale=3).to_pil().convert("RGB").save(png)
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.drawImage(str(png), 0, 0, width=A4[0], height=A4[1])
+    c.showPage()
+    c.save()
+    return path

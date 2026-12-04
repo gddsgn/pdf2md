@@ -147,3 +147,13 @@ def test_ocr_ignores_rotated_stamp(scanned_stamp_pdf):
     assert "CARIMBO" not in md and "assinado" not in md
     assert "do corpo do contrato com texto suficiente" in md
     assert "#" not in md  # o carimbo não pode virar título
+
+
+@needs_ocr
+def test_ocr_cost_table_currency_and_header(scanned_cost_table_pdf):
+    md = convert_file(scanned_cost_table_pdf, ocr="on")
+    rows = [ln for ln in md.splitlines() if ln.startswith("|")]
+    assert len(rows) == 6  # cabeçalho + separador + 4 linhas
+    assert "Horas" in rows[0] and "mensal" in rows[0].lower()
+    assert "R$ 25.754,40" in rows[2] and "R$ 76,65" in rows[2]
+    assert "R$ 19.298,16" in rows[5]

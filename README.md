@@ -115,7 +115,7 @@ O OCR reconstrói a estrutura a partir da posição das palavras, então tem lim
 
 - **Acentos:** o Tesseract às vezes lê `ç`, `ã` e `é` como `c`, `a` e `e`, principalmente em scans de baixa resolução. Confira nomes e valores importantes.
 - **Títulos:** a hierarquia (`#`, `##`, `###`) vem dos tamanhos de linha que aparecem no documento. Não há negrito no OCR, então o nível 4 não existe.
-- **Tabelas:** só tabelas simples, com 3 ou mais linhas alinhadas em colunas, são reconstruídas. Células com várias linhas ou valores em duas linhas (como `R$` acima do número) saem como texto corrido. As linhas de grade são apagadas da imagem antes do OCR.
+- **Tabelas:** só tabelas simples, com 3 ou mais linhas alinhadas em colunas, são reconstruídas. O símbolo de moeda lido acima do número (`R$` em linha própria) é colado ao valor e o cabeçalho quebrado em várias linhas é montado por coluna. Células com várias linhas de texto continuam saindo como texto corrido. As linhas de grade são apagadas da imagem antes do OCR.
 - **Texto girado:** carimbos de assinatura digital na margem são ignorados.
 - **Desempenho:** cerca de 5 s por página a 300 dpi.
 

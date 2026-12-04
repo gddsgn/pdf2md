@@ -6,6 +6,7 @@ o que permite reaproveitar a detecção de títulos, listas e tabelas do texto n
 
 from __future__ import annotations
 
+import re
 import shutil
 import statistics
 from dataclasses import dataclass, field
@@ -15,6 +16,8 @@ MIN_CONF = 30  # descarta palavras que o Tesseract mal reconheceu
 _MAX_CELL_WORDS = 6  # células de tabela são curtas; prosa em colunas não vira tabela
 _MIN_TABLE_ROWS = 3
 _ROTATED_RATIO = 1.5
+_CURRENCY = re.compile(r"^(R\$|US\$|\$|€|£)$")
+_HEADER_MAX_LINES = 16
 
 
 @dataclass
@@ -120,6 +123,10 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
     lines = []
     for ws in groups.values():  # ordem de leitura do próprio Tesseract (blocos/colunas)
         ws.sort(key=lambda w: w[0])
+        height = max(w[3] for w in ws) - min(w[2] for w in ws)
+        width = max(w[1] for w in ws) - ws[0][0]
+        if height > 3 * _line_size(ws) and height > 3 * width:
+            continue  # linha girada inteira (palavras curtas escapam do filtro por palavra)
         lines.append(
             OcrLine(
                 top=min(w[2] for w in ws),
@@ -130,7 +137,32 @@ def read_page(pdf_path: str, page_index: int, lang: str = "por+eng") -> OcrPage:
                 words=[(w[0], w[1], w[4]) for w in ws],
             )
         )
-    return OcrPage(image.width / scale, image.height / scale, lines)
+    return OcrPage(image.width / scale, image.height / scale, _attach_currency(lines))
+
+
+def _attach_currency(lines: list[OcrLine]) -> list[OcrLine]:
+    """Cola o símbolo de moeda (lido como linha à parte, acima do valor) ao número abaixo dele."""
+    symbols = {id(ln) for ln in lines if len(ln.words) == 1 and _CURRENCY.match(ln.words[0][2])}
+    merged: set[int] = set()  # símbolos já colados
+    targets: set[int] = set()  # linhas que já receberam um símbolo
+    for sym in (ln for ln in lines if id(ln) in symbols):
+        best = None
+        for ln in lines:
+            if id(ln) in symbols or id(ln) in targets:
+                continue
+            gap = ln.top - sym.bottom
+            overlaps = ln.x0 <= sym.x1 + sym.size and ln.x1 >= sym.x0 - sym.size
+            closer = best is None or ln.top < best.top
+            if overlaps and ln.top >= sym.top and gap <= 1.5 * sym.size and closer:
+                best = ln
+        if best is None:
+            continue
+        best.words.insert(0, (best.x0 - 1.0, best.x0 - 0.5, sym.words[0][2]))
+        best.top = min(best.top, sym.top)
+        best.bottom = max(best.bottom, sym.bottom)
+        targets.add(id(best))
+        merged.add(id(sym))
+    return [ln for ln in lines if id(ln) not in merged]
 
 
 _TALL_GLYPHS = set("()[]{}/|\\\"'")  # inflam a altura da caixa sem indicar fonte maior
@@ -181,8 +213,10 @@ def _row_clusters(lines: list[OcrLine]) -> list[list[int]]:
         mid = (lines[i].top + lines[i].bottom) / 2
         if clusters:
             last = clusters[-1]
-            ref = (lines[last[0]].top + lines[last[0]].bottom) / 2
-            if abs(mid - ref) <= 0.6 * max(lines[i].size, lines[last[0]].size):
+            anchor = lines[last[0]]
+            ref = (anchor.top + anchor.bottom) / 2
+            inside = anchor.top <= mid <= anchor.bottom or lines[i].top <= ref <= lines[i].bottom
+            if inside or abs(mid - ref) <= 0.6 * max(lines[i].size, anchor.size):
                 last.append(i)
                 continue
         clusters.append([i])
@@ -192,6 +226,57 @@ def _row_clusters(lines: list[OcrLine]) -> list[list[int]]:
 def _cluster_cells(lines: list[OcrLine], members: list[int]):
     cells = [c for i in members for c in _cells(lines[i])]
     return sorted(cells, key=lambda c: c[0])
+
+
+def _header_row(lines: list[OcrLine], rows, taken: set[int], skip: set[int]):
+    """Monta um cabeçalho quebrado em várias linhas acima da tabela, palavra a palavra.
+
+    Cada palavra vai para a coluna mais próxima. Só vale se preencher 2+ colunas, para
+    não engolir uma legenda ou um título solto.
+    """
+    ncols = len(rows[0])
+    cols = [(min(r[c][0] for r in rows), max(r[c][1] for r in rows)) for c in range(ncols)]
+    size = statistics.median(ln.size for i, ln in enumerate(lines) if i in taken)
+    first_top = min(lines[i].top for i in taken)
+    above = sorted(
+        (
+            i
+            for i in range(len(lines))
+            if i not in taken and i not in skip and lines[i].bottom <= first_top + 1
+        ),
+        key=lambda i: -lines[i].bottom,
+    )
+    cells: list[list[tuple[float, float, str]]] = [[] for _ in range(ncols)]
+    used: list[int] = []
+    edge = first_top
+    for i in above:
+        ln = lines[i]
+        if edge - ln.bottom > 4 * size or len(used) >= _HEADER_MAX_LINES:
+            break
+        if ln.size > 1.25 * size or len(ln.words) > 3 * ncols or ln.bottom - ln.top > 2 * size:
+            continue
+        placed = []
+        for x0, x1, text in ln.words:
+            mid = (x0 + x1) / 2
+            dist = [max(c0 - mid, mid - c1, 0.0) for c0, c1 in cols]
+            c = min(range(ncols), key=dist.__getitem__)
+            if dist[c] > 1.5 * size:
+                placed = []
+                break
+            placed.append((c, ln.top, x0, text))
+        if not placed:
+            continue
+        for c, top, x0, text in placed:
+            cells[c].append((top, x0, text))
+        used.append(i)
+        edge = ln.top
+    if sum(1 for c in cells if c) < 2:
+        return None, []
+    row = []
+    for col in cells:
+        col.sort(key=lambda w: (round(w[0] / (0.6 * size)), w[1]))
+        row.append(" ".join(w[2] for w in col))
+    return row, used
 
 
 def split_tables(lines: list[OcrLine]) -> list[tuple[str, object]]:
@@ -207,15 +292,31 @@ def split_tables(lines: list[OcrLine]) -> list[tuple[str, object]]:
     k = 0
     while k < len(clusters):
         j = k
+        body: list[int] = []
         if _is_row(cells[k]):
             size = max(lines[i].size for i in clusters[k])
             tol = max(8.0, 1.2 * size)
+            tx0 = min(c[0] for c in cells[k]) - 3 * size
+            tx1 = max(c[1] for c in cells[k]) + 3 * size
             j = k + 1
-            while j < len(clusters) and _is_row(cells[j]) and _aligned(cells[k], cells[j], tol):
+            body = [k]
+            while j < len(clusters):
+                if _is_row(cells[j]) and _aligned(cells[k], cells[j], tol):
+                    body.append(j)
+                elif not all(c[1] < tx0 or c[0] > tx1 for c in cells[j]):
+                    break  # ruído na margem (carimbo) não interrompe a tabela
                 j += 1
-        if j - k >= _MIN_TABLE_ROWS:
-            members = [i for c in clusters[k:j] for i in c]
-            tables[min(members)] = [[c[2] for c in cells[r]] for r in range(k, j)]
+            while j - 1 > body[-1]:
+                j -= 1  # não deixa o ruído final dentro do intervalo
+        if len(body) >= _MIN_TABLE_ROWS:
+            members = [i for r in body for i in clusters[r]]
+            rows = [[c[2] for c in cells[r]] for r in body]
+            head, used = _header_row(lines, [cells[r] for r in body], set(members), consumed)
+            if head:
+                rows.insert(0, head)
+                members += used
+            first = min(members)
+            tables[first] = rows
             consumed.update(members)
             k = j
         else:
