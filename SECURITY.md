@@ -2,7 +2,7 @@
 
 ## Reportar uma vulnerabilidade
 
-Este repositório é privado. Reporte diretamente ao dono (Gilmar Dias) e não abra issue com detalhes de exploração.
+Use **Security → Report a vulnerability** neste repositório (aviso privado, visível só para o mantenedor). Não abra issue pública com detalhes de exploração.
 
 ## Ao converter PDFs de terceiros
 

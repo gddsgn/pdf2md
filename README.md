@@ -78,7 +78,7 @@ Se `por` não aparecer, instale o pacote de idioma do seu sistema (acima). No Wi
 
 ## Instalação
 
-O repositório é privado: use `gh auth login` (ou um token) para instalar por `git+https`, ou clone e rode `pip install -e .`.
+Instale direto do GitHub ou clone o repositório e rode `pip install -e .`.
 
 ```bash
 pip install git+https://github.com/gddsgn/pdf2md.git                   # só PDFs com texto
