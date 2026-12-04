@@ -70,3 +70,9 @@ def test_cli_batch(sample_pdf, tmp_path):
     out = tmp_path / "out"
     assert main([str(folder), "-o", str(out), "--ocr", "off", "--no-images"]) == 0
     assert (out / "a.md").read_text().startswith("# Título 1")
+
+
+def test_rotated_stamp_ignored(rotated_stamp_pdf):
+    md = convert_file(rotated_stamp_pdf, ocr="off")
+    assert "CARIMBO" not in md and "assinado" not in md
+    assert "Linha 0 do corpo" in md

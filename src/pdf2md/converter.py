@@ -213,6 +213,11 @@ def _render_block(b: Block) -> str:
     return b.text
 
 
+def _upright(page):
+    """Descarta texto rotacionado (carimbos de assinatura digital, marcas laterais)."""
+    return page.filter(lambda o: o.get("object_type") != "char" or o.get("upright", True))
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\d+", "#", re.sub(r"\s+", " ", s.strip().lower()))
 
@@ -225,7 +230,7 @@ def _repeated_margin_texts(pdf: pdfplumber.PDF) -> set[str]:
     for page in pdf.pages:
         h = page.height
         seen = set()
-        words = page.extract_words()
+        words = _upright(page).extract_words()
         for ln in _words_to_lines(words):
             if ln.top < h * 0.08 or ln.bottom > h * 0.92:
                 seen.add(_norm(ln.plain))
@@ -243,6 +248,8 @@ def _page_blocks(
     ocr_mode: str,
     lang: str,
 ) -> list[Block]:
+    full_page = page
+    page = _upright(page)
     text_chars = sum(1 for c in page.chars if c["text"].strip())
     if text_chars < _MIN_TEXT_CHARS and not page.images:
         return []
@@ -306,7 +313,7 @@ def _page_blocks(
                 min(img["bottom"], page.height),
             )
             try:
-                page.crop(bbox).to_image(resolution=150).save(assets / name)
+                full_page.crop(bbox).to_image(resolution=150).save(assets / name)
             except (ValueError, OSError):
                 continue
             blocks.append(Block(img["top"], "image", f"![imagem]({assets.name}/{name})"))

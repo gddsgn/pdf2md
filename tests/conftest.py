@@ -58,3 +58,21 @@ def scanned_pdf(tmp_path_factory, sample_pdf):
     c.drawImage(str(img_path), 0, 0, width=A4[0], height=A4[1])
     c.save()
     return path
+
+
+@pytest.fixture(scope="session")
+def rotated_stamp_pdf(tmp_path_factory):
+    """Texto normal com um carimbo lateral rotacionado (como assinatura digital)."""
+    path = tmp_path_factory.mktemp("pdf") / "stamp.pdf"
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.setFont("Helvetica", 11)
+    for i in range(10):
+        c.drawString(72, 700 - i * 15, f"Linha {i} do corpo do contrato com texto suficiente aqui.")
+    c.saveState()
+    c.translate(560, 300)
+    c.rotate(90)
+    c.drawString(0, 0, "Documento assinado digitalmente CARIMBO")
+    c.restoreState()
+    c.showPage()
+    c.save()
+    return path
