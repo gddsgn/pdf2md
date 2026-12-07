@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pdf2md"
-version = "0.6.0"
+version = "0.6.1"
 description = "Converta PDFs (com texto ou escaneados) em Markdown limpo."
 readme = "README.md"
 requires-python = ">=3.10"
