@@ -230,7 +230,8 @@ def _run(args, manifest: dict, reports: list) -> int:
     if args.input.is_dir():
         out_dir = args.output or args.input
         find = args.input.rglob if args.recursive else args.input.glob
-        pdfs = sorted(find("*.pdf"))
+        # compara a extensão sem diferenciar maiúsculas: .PDF não pode ficar de fora em silêncio
+        pdfs = sorted(f for f in find("*") if f.suffix.lower() == ".pdf" and f.is_file())
         if not pdfs:
             print("Nenhum PDF encontrado.", file=sys.stderr)
             return 1

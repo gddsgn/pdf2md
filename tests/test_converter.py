@@ -418,3 +418,13 @@ def test_cli_batch_recursive(sample_pdf, tmp_path):
 
     assert main([*args, "-r"]) == 0  # sem -o, cada .md fica ao lado do seu PDF
     assert (folder / "a" / "b" / "doc.md").exists()
+
+
+def test_cli_batch_includes_uppercase_extension(sample_pdf, tmp_path):
+    folder, out = tmp_path / "in", tmp_path / "out"
+    (folder / "anexos").mkdir(parents=True)
+    (folder / "CONTRATO.PDF").write_bytes(sample_pdf.read_bytes())
+    (folder / "anexos" / "aditivo.Pdf").write_bytes(sample_pdf.read_bytes())
+    assert main([str(folder), "-r", "-o", str(out), "--ocr", "off", "--no-images"]) == 0
+    assert (out / "CONTRATO.md").exists()
+    assert (out / "anexos" / "aditivo.md").exists()
