@@ -428,3 +428,18 @@ def test_cli_batch_includes_uppercase_extension(sample_pdf, tmp_path):
     assert main([str(folder), "-r", "-o", str(out), "--ocr", "off", "--no-images"]) == 0
     assert (out / "CONTRATO.md").exists()
     assert (out / "anexos" / "aditivo.md").exists()
+
+
+@needs_ocr
+def test_scanned_page_with_text_header_gets_ocr(scanned_with_header_pdf):
+    report: list = []
+    md = plain(convert_file(scanned_with_header_pdf, report=report))
+    assert "Secao principal" in md
+    assert all(r["method"] == "ocr" for r in report)
+
+
+def test_image_only_page_is_flagged_for_review(scanned_with_header_pdf):
+    report: list = []
+    convert_file(scanned_with_header_pdf, ocr="off", report=report)
+    assert all(r["needs_review"] for r in report)
+    assert all(any(i["kind"] == "imagem" for i in r["issues"]) for r in report)

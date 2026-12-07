@@ -208,3 +208,28 @@ def scanned_bold_pdf(tmp_path_factory):
     c.showPage()
     c.save()
     return path
+
+
+@pytest.fixture(scope="session")
+def scanned_with_header_pdf(tmp_path_factory, sample_pdf):
+    """Páginas escaneadas com cabeçalho e rodapé de texto real, como nos aditivos.
+
+    O cabeçalho repetido passa de 20 caracteres, mas o conteúdo está só na imagem.
+    """
+    import pypdfium2 as pdfium
+
+    folder = tmp_path_factory.mktemp("pdf")
+    path = folder / "scan_header.pdf"
+    src = pdfium.PdfDocument(str(sample_pdf))
+    c = canvas.Canvas(str(path), pagesize=A4)
+    for n in range(len(src)):
+        img_path = folder / f"h{n}.png"
+        src[n].render(scale=3).to_pil().convert("RGB").save(img_path)
+        c.drawImage(str(img_path), 0, 40, width=A4[0], height=A4[1] - 100)
+        c.setFont("Helvetica", 9)
+        c.drawString(72, 815, "-" * 60)
+        c.drawString(72, 803, "ADITIVO Nº 1 AO CONTRATO Nº 2022 CELEBRADO ENTRE AS PARTES")
+        c.drawString(280, 20, str(n + 1))
+        c.showPage()
+    c.save()
+    return path

@@ -10,7 +10,7 @@ Conversor de **PDF para Markdown** em Python, via linha de comando ou API. Funci
 - Duas colunas, na ordem certa de leitura
 - Imagens, extraídas para uma pasta `<nome>_assets/`
 - Limpeza: remove cabeçalho, rodapé e número de página repetidos, e desfaz hifenização de fim de linha
-- Páginas sem texto (escaneadas): OCR com Tesseract, com idioma escolhido sozinho (português ou inglês), com títulos, listas, tabelas simples e remoção de cabeçalho/rodapé (veja [Limites do OCR](#limites-do-ocr))
+- Páginas sem texto (escaneadas), mesmo com cabeçalho ou rodapé de texto: OCR com Tesseract, com idioma escolhido sozinho (português ou inglês), com títulos, listas, tabelas simples e remoção de cabeçalho/rodapé (veja [Limites do OCR](#limites-do-ocr))
 
 ## Pré-requisitos
 
@@ -130,7 +130,7 @@ Grava um JSON com, por página: o método (`text` ou `ocr`), `needs_review` e, n
 - **Datas** `dd/mm/aaaa` ou `dd.mm.aaaa`: dia e mês existentes.
 - **Valores em reais:** separadores de milhar e de centavos (`R$ 25.754.40` é apontado).
 
-O relatório não corrige nada, só indica onde olhar. Uma página fica com `needs_review` se tiver campo suspeito, confiança média abaixo de 85 ou muitas palavras descartadas. Um CNPJ inválido pode ser erro de leitura ou erro do próprio documento. A confiança do Tesseract não é garantia de acerto: nomes, datas e valores continuam pedindo conferência humana.
+O relatório não corrige nada, só indica onde olhar. Uma página fica com `needs_review` se tiver campo suspeito, confiança média abaixo de 85, muitas palavras descartadas ou se ficar só com imagem, sem texto extraído (`issues` traz o tipo `imagem`). Um CNPJ inválido pode ser erro de leitura ou erro do próprio documento. A confiança do Tesseract não é garantia de acerto: nomes, datas e valores continuam pedindo conferência humana.
 
 ### Saída em JSON, com página e posição
 

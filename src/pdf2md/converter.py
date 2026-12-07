@@ -433,9 +433,22 @@ def _ocr_margin_texts(pages: list[_ocr.OcrPage]) -> set[str]:
 
 
 def _is_scanned(page) -> bool:
-    up = _upright(page)
-    chars = sum(1 for c in up.chars if c["text"].strip())
-    return chars < _MIN_TEXT_CHARS and bool(page.images)
+    """Página com imagem e quase sem texto fora das faixas de cabeçalho e rodapé.
+
+    Há PDFs em que cada página escaneada recebe um cabeçalho de texto
+    ("ADITIVO Nº 1 AO CONTRATO...") e o resto é imagem. Contando o cabeçalho,
+    a página passava por texto, o OCR não rodava e, removido o cabeçalho
+    repetido, só sobrava a imagem.
+    """
+    if not page.images:
+        return False
+    h = page.height
+    chars = sum(
+        1
+        for c in _upright(page).chars
+        if c["text"].strip() and c["top"] >= h * 0.08 and c["bottom"] <= h * 0.92
+    )
+    return chars < _MIN_TEXT_CHARS
 
 
 def _page_blocks(
@@ -452,7 +465,7 @@ def _page_blocks(
     full_page = page
     page = _upright(page)
     text_chars = sum(1 for c in page.chars if c["text"].strip())
-    if text_chars < _MIN_TEXT_CHARS:
+    if ocr_page is not None or text_chars < _MIN_TEXT_CHARS:
         return _ocr_blocks(ocr_page, ocr_body, ocr_margins, ocr_levels or []) if ocr_page else []
 
     blocks: list[Block] = []
@@ -620,8 +633,15 @@ def convert_structured(
 _REVIEW_CONF = 85  # média de confiança abaixo disso pede revisão da página inteira
 
 
-def _page_report(number: int, ocr_page: _ocr.OcrPage | None, text: str) -> dict:
+def _page_report(
+    number: int, ocr_page: _ocr.OcrPage | None, text: str, only_images: bool = False
+) -> dict:
     issues = _validate.check(text)
+    if only_images:
+        # o conteúdo está em imagem e nenhum texto saiu dela: nunca passar calado
+        issues.append(
+            {"kind": "imagem", "text": "", "reason": "página só com imagem: texto não extraído"}
+        )
     entry: dict = {"page": number, "method": "ocr" if ocr_page else "text"}
     review = bool(issues)
     if ocr_page is not None:
@@ -713,7 +733,12 @@ def convert_file(
             if structure is not None:
                 structure.append(_page_structure(i + 1, pdf.pages[i], page_blocks))
             if report is not None:
-                report.append(_page_report(i + 1, ocr_pages.get(i), "\n\n".join(page_out)))
+                only_images = bool(pdf.pages[i].images) and all(
+                    b.kind == "image" for b in page_blocks
+                )
+                report.append(
+                    _page_report(i + 1, ocr_pages.get(i), "\n\n".join(page_out), only_images)
+                )
     # junta itens de lista consecutivos sem linha em branco
     text = "\n\n".join(s for s in out if s.strip())
     text = re.sub(r"(\n- [^\n]*)\n\n(?=- )", r"\1\n", text)
