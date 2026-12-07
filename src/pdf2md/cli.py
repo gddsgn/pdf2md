@@ -157,6 +157,12 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="pdf2md", description="Converte PDF em Markdown.")
     p.add_argument("input", type=Path, help="arquivo .pdf ou pasta com PDFs")
     p.add_argument("-o", "--output", type=Path, help="arquivo .md (ou pasta, no modo lote)")
+    p.add_argument(
+        "-r",
+        "--recursive",
+        action="store_true",
+        help="no modo lote, inclui as subpastas (com -o, a estrutura é repetida no destino)",
+    )
     p.add_argument("--stdout", action="store_true", help="escreve o Markdown na saída padrão")
     p.add_argument("--pages", help="páginas, ex.: 1-3,7 (começa em 1)")
     p.add_argument("--ocr", choices=["auto", "on", "off"], default="auto")
@@ -223,18 +229,18 @@ def _finish_report(args, reports: list) -> None:
 def _run(args, manifest: dict, reports: list) -> int:
     if args.input.is_dir():
         out_dir = args.output or args.input
-        pdfs = sorted(args.input.glob("*.pdf"))
+        find = args.input.rglob if args.recursive else args.input.glob
+        pdfs = sorted(find("*.pdf"))
         if not pdfs:
             print("Nenhum PDF encontrado.", file=sys.stderr)
             return 1
         counts = {"done": 0, "skipped": 0, "failed": 0}
         for pdf in pdfs:  # uma falha não interrompe o lote
             try:
-                counts[
-                    _convert_one(
-                        pdf, out_dir / f"{pdf.stem}{_suffix(args)}", args, manifest, reports
-                    )
-                ] += 1
+                # repete a subpasta no destino: nomes iguais em pastas diferentes não colidem
+                folder = out_dir / pdf.parent.relative_to(args.input)
+                dest = folder / f"{pdf.stem}{_suffix(args)}"
+                counts[_convert_one(pdf, dest, args, manifest, reports)] += 1
             except Exception as e:  # noqa: BLE001 - qualquer erro vai para a fila de falhas
                 _log_failure(args.failures, pdf, e)
                 counts["failed"] += 1

@@ -397,3 +397,24 @@ def test_ocr_leading_bar_is_not_a_table_row():
     assert _ocr_to_line(bar).plain.startswith("I Não")
     paren = ocr_mod.OcrLine(0, 10, 0, 100, 10, [(0, 5, "|)"), (10, 60, "descumprimento")])
     assert _ocr_to_line(paren).plain.startswith("\\|)")
+
+
+def test_cli_batch_recursive(sample_pdf, tmp_path):
+    folder, out = tmp_path / "in", tmp_path / "out"
+    (folder / "a" / "b").mkdir(parents=True)
+    for pdf in (folder / "doc.pdf", folder / "a" / "doc.pdf", folder / "a" / "b" / "doc.pdf"):
+        pdf.write_bytes(sample_pdf.read_bytes())
+    args = [str(folder), "--ocr", "off", "--no-images"]
+
+    assert main([*args, "-o", str(out)]) == 0  # sem -r, as subpastas ficam de fora
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.md")) == ["doc.md"]
+
+    assert main([*args, "-o", str(out), "--recursive"]) == 0
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.md")) == [
+        "a/b/doc.md",
+        "a/doc.md",
+        "doc.md",
+    ]
+
+    assert main([*args, "-r"]) == 0  # sem -o, cada .md fica ao lado do seu PDF
+    assert (folder / "a" / "b" / "doc.md").exists()

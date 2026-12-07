@@ -95,11 +95,14 @@ pdf2md relatorio.pdf -o saida/doc.md    # destino escolhido
 pdf2md relatorio.pdf --stdout           # imprime na saída padrão
 pdf2md relatorio.pdf --pages 1-3,7      # só algumas páginas
 pdf2md pasta/ -o saida/                 # lote: todos os PDFs da pasta
+pdf2md pasta/ -o saida/ --recursive     # lote com subpastas (ou -r)
 pdf2md scan.pdf --ocr on --lang eng     # força OCR e o idioma (padrão: auto)
 pdf2md doc.pdf --no-images              # sem extrair imagens
 ```
 
 `--ocr auto` (padrão) usa OCR só nas páginas sem camada de texto.
+
+No lote, só os PDFs da própria pasta são convertidos. Com `--recursive`, as subpastas entram também: sem `-o`, cada `.md` fica ao lado do seu PDF; com `-o`, a estrutura de subpastas é repetida no destino.
 
 ### Lotes e documentos importantes
 
@@ -156,6 +159,85 @@ md = convert_file("relatorio.pdf", pages=[1, 2], ocr="auto", assets_dir="assets"
 
 report = []  # opcional: recebe um dict por página, como no --report
 md = convert_file("relatorio.pdf", report=report)
+```
+
+## Guia para Windows: converter uma pasta automaticamente
+
+Instala o `pdf2md` e agenda a conversão dos PDFs de uma pasta, gravando cada `.md` ao lado do PDF, sem alterar o original. Os exemplos usam `C:\Pdf2MdService` (programa e registros) e `C:\Documentos` (PDFs); troque se quiser.
+
+### 1. Instalar os programas
+
+No PowerShell:
+
+```powershell
+winget install Python.Python.3.12
+winget install Git.Git
+```
+
+O Git é necessário para instalar direto do GitHub. Para PDFs escaneados, instale também o Tesseract com o idioma português, seguindo [os passos para Windows](#windows) acima.
+
+Feche e abra o PowerShell e confira:
+
+```powershell
+py --version
+git --version
+tesseract --list-langs   # só se instalou o Tesseract; deve incluir "por"
+```
+
+### 2. Instalar o pdf2md
+
+```powershell
+py -m venv C:\Pdf2MdService\venv
+C:\Pdf2MdService\venv\Scripts\python.exe -m pip install "pdf2md[ocr] @ git+https://github.com/gddsgn/pdf2md.git"
+C:\Pdf2MdService\venv\Scripts\pdf2md.exe --version
+```
+
+### 3. Testar à mão
+
+Coloque um PDF de teste em `C:\Documentos` e rode:
+
+```powershell
+C:\Pdf2MdService\venv\Scripts\pdf2md.exe C:\Documentos --manifest C:\Pdf2MdService\processados.json --failures C:\Pdf2MdService\falhas.jsonl
+```
+
+Confira o `.md` criado ao lado do PDF. Se houver PDFs escaneados, teste um deles: sem o Tesseract, as páginas escaneadas são ignoradas, e o `.md` incompleto não é refeito nas próximas execuções (apague-o para converter de novo).
+
+### 4. Agendar a execução
+
+Este comando cria uma tarefa que roda a cada 5 minutos e não inicia uma nova enquanto a anterior estiver em andamento:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "C:\Pdf2MdService\venv\Scripts\pdf2md.exe" -Argument "C:\Documentos --manifest C:\Pdf2MdService\processados.json --failures C:\Pdf2MdService\falhas.jsonl"
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+Register-ScheduledTask -TaskName "pdf2md" -Action $action -Trigger $trigger -Settings $settings
+```
+
+Criada assim, a tarefa só roda com o seu usuário conectado, e uma janela de console pode aparecer a cada execução. Para rodar em segundo plano, abra o **Agendador de Tarefas**, entre nas propriedades da tarefa `pdf2md` e marque **Executar estando o usuário conectado ou não** (o Windows pede a senha da conta).
+
+A conta da tarefa precisa ler os PDFs e gravar na pasta. Unidades de rede mapeadas (como `Z:\`) podem não existir para a tarefa; use o caminho `\\servidor\pasta`.
+
+Para testar, parar ou remover:
+
+```powershell
+Start-ScheduledTask -TaskName "pdf2md"
+Get-ScheduledTaskInfo -TaskName "pdf2md"        # LastTaskResult: código de saída da última execução
+Disable-ScheduledTask -TaskName "pdf2md"
+Unregister-ScheduledTask -TaskName "pdf2md"
+```
+
+### O que esperar
+
+- **Subpastas:** só são lidas se você acrescentar `--recursive` aos argumentos.
+- **PDF com erro:** é tentado de novo a cada execução, e cada tentativa acrescenta uma linha em `falhas.jsonl`. Retire o arquivo da pasta ou corrija-o.
+- **Código de saída:** `0` ok, `1` pasta sem PDFs, `3` houve falhas (veja [Lotes e documentos importantes](#lotes-e-documentos-importantes)).
+- **Arquivos grandes:** copie para outra pasta do mesmo disco e depois mova para `C:\Documentos`, para a tarefa não pegar um PDF pela metade.
+- **PDF substituído:** o `.md` existente é mantido. Para gerar `nome_1.md` quando o PDF mudar, acrescente `--on-exists rename` aos argumentos, mantendo o `--manifest`.
+
+Para atualizar o `pdf2md`, desative a tarefa, rode o comando abaixo e ative-a com `Enable-ScheduledTask -TaskName "pdf2md"`:
+
+```powershell
+C:\Pdf2MdService\venv\Scripts\python.exe -m pip install --upgrade "pdf2md[ocr] @ git+https://github.com/gddsgn/pdf2md.git"
 ```
 
 ## Limites do OCR
